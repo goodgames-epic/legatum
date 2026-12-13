@@ -6,6 +6,7 @@ import { MapCanvas } from './MapCanvas';
 import { draw, HEX_SIZE, type Camera } from './render';
 import { hexEq, hexToPixel, neighbors, tileIndex } from '../hex';
 import { useGame } from '../store';
+import * as cityFire from '../cityFire';
 import { FixtureClient } from '../test/fixtureEngine';
 import { CelebrationProvider, MomentLane } from '../celebrate/MomentLane';
 import { celebrationFixture } from '../test/celebrationFixture';
@@ -502,6 +503,51 @@ it.each([[1, 'Confirm attack'], [4, 'Confirm order']] as const)('a melee attack 
   tap(defender.pos);
   expect(document.querySelector('.forecast-kind')?.textContent).toBe('Attack');
   expect(document.querySelector('.confirm-order')?.textContent).toBe(label);
+});
+
+it('drops Confirm order on a doomed unit preview while keeping Close and Tile details (#1632 item 19)', () => {
+  vi.useFakeTimers(); capture();
+  const client = useGame.getState().client as FixtureClient;
+  const state = client.debugState();
+  const spear = state.units.find((u) => u.owner === 0 && u.kind === 'Spearman')!;
+  state.terrain.fill('Grassland');
+  spear.pos = { q: 5, r: 5 };
+  spear.hp = 5;
+  state.units = [spear];
+  const spy = vi.spyOn(cityFire, 'cityFireIsLethal').mockImplementation((_v, u) => u.id === spear.id);
+  try {
+    const dest = { q: 6, r: 5 };
+    act(() => useGame.setState({ views: [client.view(0)], mode: 'normal', selection: { kind: 'unit', id: spear.id } }));
+    tap(dest);
+    expect(document.querySelector('.map-touch-card')).not.toBeNull();
+    expect(document.querySelector('.confirm-order')).toBeNull();
+    expect(document.querySelector('[aria-label="Close tile actions"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="touch-tile-details"]')).not.toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('keeps the doomed map cue when a queued saving upgrade is rejected in orderErrors (#1632 item 15)', () => {
+  const client = useGame.getState().client as FixtureClient;
+  const view = client.view(0);
+  const spear = view.units.find((u) => u.owner === 0 && u.military)!;
+  const lethalSpy = vi.spyOn(cityFire, 'cityFireIsLethal').mockImplementation((_v, u) => u.id === spear.id);
+  const savesSpy = vi.spyOn(cityFire, 'upgradeSaves').mockImplementation((_v, u) => u.id === spear.id);
+  try {
+    const orders = [[{ type: 'UpgradeUnit' as const, unit: spear.id }]];
+    act(() => useGame.setState({ views: [view], orders, errors: [[]] }));
+    frame(100);
+    expect(vi.mocked(draw).mock.calls.at(-1)?.[1].doomedUnits?.has(spear.id)).toBe(false);
+
+    // Reject the queued upgrade via orderErrors without changing orders: the doomed map cue returns.
+    act(() => useGame.setState({ errors: [[{ index: 0, message: 'Not enough Gold to upgrade.' }]] }));
+    frame(200);
+    expect(vi.mocked(draw).mock.calls.at(-1)?.[1].doomedUnits?.has(spear.id)).toBe(true);
+  } finally {
+    lethalSpy.mockRestore();
+    savesSpy.mockRestore();
+  }
 });
 
 it('long-press opens actions without an order, including the native contextmenu and release', () => {
