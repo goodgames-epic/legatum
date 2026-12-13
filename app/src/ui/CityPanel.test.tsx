@@ -48,7 +48,7 @@ async function renderCity(faction: Faction = 'Switzerland', gold?: number, popul
   return { client, city: c, view };
 }
 
-it('shows Raze loot, confirms the order, and explains protected cities', async () => {
+it('shows Raze toggle countdown, confirms turning it on, allows stopping, and explains protected cities', async () => {
   const { city, view } = await renderCity();
   const edit = vi.fn((change: (orders: any[]) => any[]) => {
     useGame.setState({ orders: [change(useGame.getState().orders[0])] });
@@ -59,17 +59,74 @@ it('shows Raze loot, confirms the order, and explains protected cities', async (
   city.detail!.raze_blocker = undefined;
   act(() => root.render(<CityPanel city={city} view={view} />));
   const raze = container.querySelector<HTMLButtonElement>('[data-testid="city-raze"] button')!;
-  expect(container.querySelector('[data-testid="city-raze"]')!.textContent).toContain('30 Gold');
+  expect(container.querySelector('[data-testid="city-raze"]')!.textContent).toContain('3 turns');
+  expect(container.querySelector('[data-testid="city-raze"]')!.textContent).toContain('+10 Gold per population');
   act(() => raze.click());
   expect(useGame.getState().orders[0]).toEqual([]);
   expect(container.querySelector('[data-testid="raze-confirm"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain('+30 Gold total');
   act(() => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Confirm Raze')!.click());
-  expect(useGame.getState().orders[0]).toEqual([{ type: 'Raze', city: city.id }]);
+  expect(useGame.getState().orders[0]).toEqual([{ type: 'Raze', city: city.id, razing: true }]);
   act(() => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Undo'))!.click());
+  // When already actively razing, Stop razing queues { razing: false } and shows countdown status.
+  city.razing = true;
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.querySelector('[data-testid="city-razing-status"]')!.textContent).toContain('3 turns left');
+  act(() => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Stop razing')!.click());
+  expect(useGame.getState().orders[0]).toEqual([{ type: 'Raze', city: city.id, razing: false }]);
+  act(() => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Undo'))!.click());
+  city.razing = false;
   city.detail!.raze_blocker = 'Berea can be razed from the turn after its capture';
   act(() => root.render(<CityPanel city={city} view={view} />));
   expect(container.textContent).toContain('can be razed from the turn after its capture');
   expect(container.querySelector<HTMLButtonElement>('[data-testid="city-raze"] button')!.disabled).toBe(true);
+
+  // Food deficit while razing: growth & starvation are paused while effectiveRazing is true,
+  // and queueing Stop razing restores the starvation forecast immediately.
+  city.population = 3;
+  city.razing = true;
+  city.detail!.raze_blocker = undefined;
+  city.detail!.resistance = 0;
+  city.detail!.food_stored = 0;
+  city.detail!.yields.total.food = 2; // deficit: 2 - 2*3 = -4
+  city.detail!.turns_to_grow = null;
+  city.detail!.turns_to_starve = null;
+  useGame.setState({ orders: [[]] });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.textContent).toContain('Paused');
+  expect(container.textContent).not.toContain('Starving');
+  act(() => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Stop razing')!.click());
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.textContent).toContain('Starving');
+  expect(container.textContent).toContain('−1 population in 1');
+
+  // Size-2 city with a queued Settler purchase or 1-turn Settler production projects 1 turn
+  // left and +10 Gold total (final turn this turn).
+  city.population = 2;
+  city.razing = false;
+  city.detail!.producing = { kind: 'Unit', unit: 'Settler' };
+  const settlerOpt = city.detail!.options.find((o) => o.item.kind === 'Unit' && o.item.unit === 'Settler');
+  if (settlerOpt) {
+    settlerOpt.consumes_population = true;
+    settlerOpt.turns = 1;
+  } else {
+    city.detail!.options.push({
+      item: { kind: 'Unit', unit: 'Settler' },
+      cost: 40,
+      turns: 1,
+      buy_cost: 160,
+      production_stored: 39,
+      production_banked: 0,
+      consumes_population: true,
+      yields: city.detail!.yields,
+    });
+  }
+  useGame.setState({ orders: [[]] });
+  act(() => root.render(<CityPanel city={city} view={view} />));
+  expect(container.querySelector('[data-testid="city-raze"]')!.textContent).toContain('1 turn to destroy');
+  act(() => container.querySelector<HTMLButtonElement>('[data-testid="city-raze"] button')!.click());
+  expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain('Destroys it at the end of this turn');
+  expect(container.querySelector('[data-testid="raze-confirm"]')!.textContent).toContain('+10 Gold total');
 });
 
 it('hides raze Gold and Swiss capture-bounty Gold hints for moneyless Inca Mit’a', async () => {

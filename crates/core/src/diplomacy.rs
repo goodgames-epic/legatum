@@ -2054,12 +2054,40 @@ fn proposal_for_event(d: &DiplomacyState, mut p: PeaceProposal) -> PeaceProposal
 
 /// Called with the untouched planning state and the fully scored resolution state. Neither
 /// validation nor teammate priority depends on military outcomes; survival is rechecked here.
+/// Compute which team pairs will be at War after `resolve_boundary` runs on `(before, after, orders)`,
+/// without mutating `after` or emitting events. Used by `buy_city::settle_orders` so city purchases
+/// honor the exact authoritative diplomacy result (including `DeclareWar`, accepted Call to Arms via
+/// `RespondToProposal`, and superseded declarations) while `scoring` still precedes `resolve_boundary`.
+pub fn boundary_war_pairs(
+    before: &GameState,
+    after: &GameState,
+    orders: &BTreeMap<PlayerId, &[Order]>,
+) -> BTreeSet<(TeamId, TeamId)> {
+    if after.diplomacy.is_none() {
+        return BTreeSet::new();
+    }
+    let mut probe = after.clone();
+    resolve_boundary(before, &mut probe, orders, None, &mut Vec::new());
+    probe
+        .diplomacy
+        .map(|d| {
+            d.relations
+                .into_iter()
+                .filter(|r| r.state == RelationState::War)
+                .map(|r| pair(r.a, r.b))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn resolve_boundary(
     before: &GameState,
     after: &mut GameState,
     orders: &BTreeMap<PlayerId, &[Order]>,
+    pre_sale: Option<&GameState>,
     events: &mut Vec<Event>,
 ) {
+    let mut funding = pre_sale.cloned();
     let Some(mut d) = after.diplomacy.take() else {
         return;
     };
@@ -2233,13 +2261,17 @@ pub fn resolve_boundary(
         let treaty = relation.security.clone().expect("alliance terms");
         let cost = leave_cost(relation, effective_turn);
         let betrayal = betrays(&exit_relations, *team, o, effective_turn);
-        if after.player(*player).gold < cost {
+        let available_gold = funding.as_ref().unwrap_or(after).player(*player).gold;
+        if available_gold < cost {
             failed_exits.insert((*team, *other));
             events.push(Event::OrderFailed {
                 player: *player,
                 reason: format!("Breaking the Alliance costs {cost} Gold; the treasury ran short"),
             });
             continue;
+        }
+        if let Some(f) = funding.as_mut() {
+            f.player_mut(*player).gold -= cost;
         }
         pay(
             after,
@@ -2463,27 +2495,28 @@ pub fn resolve_boundary(
                     if p.kind == TreatyKind::Peace {
                         return None;
                     }
-                    deal_short(after, deal)
+                    let fund = funding.as_mut().unwrap_or(after);
+                    deal_short(fund, deal)
                         .or_else(|| {
                             gpt_deal?;
-                            after.diplomacy = Some(std::mem::replace(
+                            fund.diplomacy = Some(std::mem::replace(
                                 &mut d,
                                 DiplomacyState::new(std::iter::empty()),
                             ));
-                            let err = deal_gpt_short(after, gpt_deal);
-                            d = after.diplomacy.take().expect("diplomacy");
+                            let err = deal_gpt_short(fund, gpt_deal);
+                            d = fund.diplomacy.take().expect("diplomacy");
                             err
                         })
                         .or_else(|| {
                             if p.resources.is_empty() {
                                 return None;
                             }
-                            after.diplomacy = Some(std::mem::replace(
+                            fund.diplomacy = Some(std::mem::replace(
                                 &mut d,
                                 DiplomacyState::new(std::iter::empty()),
                             ));
-                            let err = deal_resources_short(after, &p, player);
-                            d = after.diplomacy.take().expect("diplomacy");
+                            let err = deal_resources_short(fund, &p, player);
+                            d = fund.diplomacy.take().expect("diplomacy");
                             err
                         })
                 });
@@ -2507,29 +2540,32 @@ pub fn resolve_boundary(
                     }
                     d.proposals.remove(i);
                     p = proposal_for_event(&d, p);
-                    let short = deal_short(after, deal)
-                        .or_else(|| {
-                            gpt_deal?;
-                            after.diplomacy = Some(std::mem::replace(
-                                &mut d,
-                                DiplomacyState::new(std::iter::empty()),
-                            ));
-                            let err = deal_gpt_short(after, gpt_deal);
-                            d = after.diplomacy.take().expect("diplomacy");
-                            err
-                        })
-                        .or_else(|| {
-                            if p.resources.is_empty() {
-                                return None;
-                            }
-                            after.diplomacy = Some(std::mem::replace(
-                                &mut d,
-                                DiplomacyState::new(std::iter::empty()),
-                            ));
-                            let err = deal_resources_short(after, &p, player);
-                            d = after.diplomacy.take().expect("diplomacy");
-                            err
-                        });
+                    let short = {
+                        let fund = funding.as_mut().unwrap_or(after);
+                        deal_short(fund, deal)
+                            .or_else(|| {
+                                gpt_deal?;
+                                fund.diplomacy = Some(std::mem::replace(
+                                    &mut d,
+                                    DiplomacyState::new(std::iter::empty()),
+                                ));
+                                let err = deal_gpt_short(fund, gpt_deal);
+                                d = fund.diplomacy.take().expect("diplomacy");
+                                err
+                            })
+                            .or_else(|| {
+                                if p.resources.is_empty() {
+                                    return None;
+                                }
+                                fund.diplomacy = Some(std::mem::replace(
+                                    &mut d,
+                                    DiplomacyState::new(std::iter::empty()),
+                                ));
+                                let err = deal_resources_short(fund, &p, player);
+                                d = fund.diplomacy.take().expect("diplomacy");
+                                err
+                            })
+                    };
                     if let Some(reason) = short {
                         events.push(Event::ProposalInvalidated {
                             proposal: p,
@@ -2545,7 +2581,7 @@ pub fn resolve_boundary(
                         proposal: p,
                         effective_turn,
                     });
-                    move_deal_gold(after, deal, events);
+                    move_deal_gold_with_funding(after, &mut funding, deal, events);
                     add_deal_gpt(&mut d, gpt_deal);
                     add_deal_resources(&mut d, proposer, player, &res_terms);
                     for relation in ended {
@@ -2598,7 +2634,7 @@ pub fn resolve_boundary(
                         proposal: p,
                         effective_turn,
                     });
-                    move_deal_gold(after, deal, events);
+                    move_deal_gold_with_funding(after, &mut funding, deal, events);
                     add_deal_gpt(&mut d, gpt_deal);
                     add_deal_resources(&mut d, proposer, player, &res_terms);
                     continue;
@@ -2613,7 +2649,7 @@ pub fn resolve_boundary(
                         proposal: p,
                         effective_turn,
                     });
-                    move_deal_gold(after, deal, events);
+                    move_deal_gold_with_funding(after, &mut funding, deal, events);
                     add_deal_gpt(&mut d, gpt_deal);
                     add_deal_resources(&mut d, proposer, player, &res_terms);
                     events.push(Event::BordersOpened {
@@ -2652,7 +2688,7 @@ pub fn resolve_boundary(
                     proposal: p,
                     effective_turn,
                 });
-                move_deal_gold(after, deal, events);
+                move_deal_gold_with_funding(after, &mut funding, deal, events);
                 add_deal_gpt(&mut d, gpt_deal);
                 add_deal_resources(&mut d, proposer, player, &res_terms);
                 events.push(Event::TreatyActivated { relation });
@@ -2875,6 +2911,20 @@ fn afford_gpt(state: &GameState, player: PlayerId, gpt: i32, what: &str) -> Resu
 }
 
 /// Why a deal's Gold can't be paid now: "<Empire> could not pay N Gold".
+/// Move deal Gold on `after` and mirror the transfer onto the pre-sale `funding` snapshot so
+/// subsequent treaty acceptances in the same boundary never double-spend the same Gold.
+fn move_deal_gold_with_funding(
+    after: &mut GameState,
+    funding: &mut Option<GameState>,
+    deal: Option<(PlayerId, PlayerId, i32)>,
+    events: &mut Vec<Event>,
+) {
+    move_deal_gold(after, deal, events);
+    if let Some(f) = funding.as_mut() {
+        move_deal_gold(f, deal, &mut Vec::new());
+    }
+}
+
 fn deal_short(state: &GameState, deal: Option<(PlayerId, PlayerId, i32)>) -> Option<String> {
     let (payer, _, n) = deal?;
     let p = state.player(payer);

@@ -98,7 +98,8 @@ impl Planner<'_> {
             return false;
         };
         let v = self.view();
-        let loot = city.population.saturating_mul(10);
+        let no_gold =
+            legatum_core::data::no_gold_rules(v.rule_experiments.faction_rules_off, self.faction);
         let horizon = (self.turns_remaining().min(HORIZON) - detail.resistance.max(0)).max(0);
         // Yield per population in hundredths, from our cities past resistance.
         let (out, pop) = self
@@ -167,12 +168,43 @@ impl Planner<'_> {
         } else {
             0
         };
+        // Gradual razing removes 1 pop/turn AFTER combat & ownership transfers, paying
+        // RAZE_GOLD_PER_POP per pop removed (0 for no-Gold empires). A same-turn capture
+        // (`risk.falls`) clears `razing` and cancels this turn's tick and Gold payout, so
+        // razing gains nothing when recapture happens first.
+        if risk.falls {
+            return false;
+        }
+        let turns_to_raze = city.population.max(1);
+        let destroys_now = city.population <= 1;
+        let expected_ticks = if pressure > defense {
+            if risk.threatened {
+                turns_to_raze.min(2)
+            } else {
+                turns_to_raze.min(3)
+            }
+        } else {
+            turns_to_raze
+        };
+        let loot = if no_gold {
+            0
+        } else {
+            expected_ticks.saturating_mul(legatum_core::data::RAZE_GOLD_PER_POP)
+        };
         let regain = if detail.former_owner.is_some() {
             (output + site_vp) * RIVAL_WEIGHT / 100
         } else {
             0
         };
-        let risked = worth * (100 - fall) / 100 - (regain + rival_point) * fall / 100;
+        // Only a final-tick raze (pop <= 1) destroys the city this turn and denies the site
+        // or frees an occupation-locked garrison; while the city survives, do not count
+        // immediate site denial or escape-via-destruction.
+        let denial = if destroys_now {
+            (regain + rival_point) * fall / 100
+        } else {
+            0
+        };
+        let risked = worth * (100 - fall) / 100 - denial;
         // Defenders must be affordable within a few turns of income to count.
         let budget = self.gold_left + v.economy.gold_per_turn.total.max(0) * 5;
         let defended = self
@@ -193,6 +225,7 @@ impl Planner<'_> {
         if self.difficulty != AiDifficulty::Hard
             || weight <= 0
             || !cannot_reinforce
+            || city.population > 1
             || fall < GARRISON_FALL_MIN
             || city.occupation_lock.is_none()
             || self.imminent_peace_for_city(city)
@@ -222,9 +255,8 @@ impl Planner<'_> {
     }
 
     /// Whether `garrison` is forecast to survive turn-T visible enemy attacks on the bare hex
-    /// `city.pos` after `Order::Raze` removes the city shield (core validation and
-    /// `drop_leaving_orders_of_locked_units` forbid an occupation-locked unit from leaving on
-    /// the raze turn, so it must survive turn T before retreating on turn T+1, #1706).
+    /// `city.pos` (conservative bound for `raze_save_veteran`, #1706: occupation lock forbids
+    /// leaving on turn T, so the veteran must survive turn T before retreating on turn T+1).
     fn survives_raze_turn(&self, city: &CityView, garrison: &UnitView) -> bool {
         let Some(attacks) = self.city_attacks.borrow().get(&city.id).cloned() else {
             return true;
@@ -379,28 +411,49 @@ mod tests {
         let mut p = crate::fixture::planner(view, 7);
         p.decisions.raze_value = gene;
         p.plan_raze();
-        p.orders.iter().any(|o| matches!(o, Order::Raze { .. }))
+        p.orders
+            .iter()
+            .any(|o| matches!(o, Order::Raze { razing: true, .. }))
+    }
+
+    #[test]
+    fn safe_city_already_razing_turns_raze_off() {
+        let mut v = view(&[]);
+        v.cities[0].razing = true;
+        let mut p = crate::fixture::planner(&v, 7);
+        p.decisions.raze_value = 1;
+        p.plan_raze();
+        assert!(
+            p.orders.contains(&Order::Raze {
+                city: v.cities[0].id,
+                razing: false,
+            }),
+            "safe city already razing should toggle razing off: {:?}",
+            p.orders
+        );
     }
 
     #[test]
     fn an_undefended_city_the_army_can_attack_this_turn_is_still_razed() {
-        let v = view(&[
+        let mut v = view(&[
             (20, Hex::new(9, 8)),
             (21, Hex::new(9, 9)),
             (22, Hex::new(8, 9)),
         ]);
+        v.cities[0].population = 1;
         assert!(razes(&v, 0));
         assert!(razes(&v, 1));
     }
 
     #[test]
     fn pressure_that_cannot_take_the_city_this_turn_no_longer_burns_it() {
-        // Three Spearmen three hexes out: the old pressure gate razes, the value keeps it.
-        let v = view(&[
+        // Three Spearmen three hexes out: at pop 1, the old pressure gate razes, the value keeps it.
+        let mut v = view(&[
             (20, Hex::new(11, 8)),
             (21, Hex::new(11, 7)),
             (22, Hex::new(10, 10)),
         ]);
+        v.cities[0].population = 1;
         assert!(razes(&v, 0));
         assert!(!razes(&v, 1));
     }
@@ -427,10 +480,17 @@ mod tests {
             (21, Hex::new(9, 9)),
             (22, Hex::new(8, 9)),
         ]);
+        threatened.cities[0].population = 1;
         threatened.cities[0].great_works = v.cities[0].great_works.clone();
         assert!(
             razes(&threatened, 1),
             "raze denies the imminent recapture its VP"
+        );
+        // At pop 2, the city survives this turn so razing does not deny the Great Work this turn.
+        threatened.cities[0].population = 2;
+        assert!(
+            !razes(&threatened, 1),
+            "pop-2 city survives turn T and must not count immediate site denial"
         );
     }
 
@@ -481,7 +541,9 @@ mod tests {
         p.decisions.raze_value = 1;
         p.decisions.raze_save_veteran = save_gene;
         p.plan_raze();
-        p.orders.iter().any(|o| matches!(o, Order::Raze { .. }))
+        p.orders
+            .iter()
+            .any(|o| matches!(o, Order::Raze { razing: true, .. }))
     }
 
     fn doomed_veteran_view() -> PlayerView {
@@ -489,7 +551,7 @@ mod tests {
         // on the bare hex) plus two follow-up Spearmen at distance 3 (pushing `fall >= 50%`
         // while keeping `risk.falls == false`), with open escape tiles to the west.
         let b = ViewBuilder::new(24, 18)
-            .city(1, ME, Hex::new(8, 8), 5)
+            .city(1, ME, Hex::new(8, 8), 1)
             .city(2, ME, Hex::new(16, 8), 4)
             .unit(10, ME, UnitKind::Musketman, Hex::new(8, 8))
             .unit(20, ENEMY, UnitKind::Musketman, Hex::new(10, 8))
@@ -733,7 +795,7 @@ mod tests {
         // level-0 Spearman garrison under pre-fall threat (`fall >= 50%`): the VP calculation
         // runs inside `raze_by_value` and keeps the city despite `raze_save_veteran = 100`.
         let b = ViewBuilder::new(24, 18)
-            .city(1, ME, Hex::new(8, 8), 5)
+            .city(1, ME, Hex::new(8, 8), 1)
             .city(2, ME, Hex::new(16, 8), 4)
             .unit(10, ME, UnitKind::Spearman, Hex::new(8, 8))
             .unit(20, ENEMY, UnitKind::Spearman, Hex::new(10, 8))
@@ -839,6 +901,50 @@ mod tests {
             p_unlocked.garrison_save_value(&v.cities[0], 75, true),
             0,
             "unlocked settled city must not receive garrison save credit"
+        );
+    }
+
+    #[test]
+    fn gradual_raze_no_escape_at_pop_two_and_no_raze_on_same_turn_capture() {
+        // Size-2 doomed city with a pinned veteran: razing does NOT destroy it this turn,
+        // so it must receive zero garrison save credit and must not raze for escape.
+        let mut v_pop2 = doomed_veteran_view();
+        v_pop2.cities[0].population = 2;
+        let mut p_pop2 = crate::fixture::planner(&v_pop2, 7);
+        p_pop2.difficulty = AiDifficulty::Hard;
+        p_pop2.decisions.raze_value = 1;
+        p_pop2.decisions.raze_save_veteran = 100;
+        assert_eq!(
+            p_pop2.garrison_save_value(&v_pop2.cities[0], 60, true),
+            0,
+            "size-2 city survives turn T, so razing cannot free the pinned veteran this turn"
+        );
+        assert!(
+            !razes_with_save_at(&v_pop2, AiDifficulty::Hard, 100),
+            "size-2 city must not trigger escape-via-destruction raze"
+        );
+
+        // Same-turn capture (`risk.falls == true`): recapture resolves BEFORE `process_razing`,
+        // clearing `razing` and cancelling this turn's tick & payout, so neither `raze_value`
+        // nor the pressure fallback should raze.
+        let mut v_falls = view(&[
+            (20, Hex::new(9, 8)),
+            (21, Hex::new(9, 9)),
+            (22, Hex::new(8, 9)),
+        ]);
+        v_falls.cities[0].population = 1;
+        v_falls.cities[0].hp = 1;
+        let mut p_falls = crate::fixture::planner(&v_falls, 7);
+        p_falls.difficulty = AiDifficulty::Hard;
+        p_falls.decisions.raze_value = 1;
+        p_falls.decisions.raze_save_veteran = 100;
+        assert!(
+            p_falls.defense_risk(&v_falls.cities[0], None).falls,
+            "fixture must forecast same-turn capture"
+        );
+        assert!(
+            !razes(&v_falls, 0) && !razes(&v_falls, 1),
+            "city forecast to fall this turn must not be razed before recapture cancels the tick"
         );
     }
 }

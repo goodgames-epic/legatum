@@ -8,7 +8,7 @@ import { AUTOMATION_NO_CHOICE, cityAutomationFocus, cityAutomationPreview, setCi
 import type { BuildingKind, CityView, Faction, Order, PlayerView, ProductionItem, ProductionOption, Resource, ImprovementKind, UnavailableOption } from '../types';
 import { comparisonSentence, pieceAgainst, pieceComparison } from '../pieceCompare';
 import { PieceVsLine } from './PieceVs';
-import { razeLossLines, razeLosses, razeWorkText } from '../razeLosses';
+import { projectedPopulationForRaze, razeLossLines, razeLosses, razeWorkText } from '../razeLosses';
 import { BUILDING_NAME, BUILDING_STATS, TERRAIN_NAME, FIRST_GROWTH, GROWTH_BASE, GROWTH_PER_POP, WORK_RADIUS, costInFactionYield, costYield, isGrow, greatWorkRules, greatWorkRequirement, GREAT_WORKS, GREAT_WORK_VP, isGreatWork, isNoGoldPlayer, isProductionBuilding, TECH_NAME, CAPTURE_RESISTANCE_TURNS, itemCardText, itemDescription, itemSummary, moreText, itemKey, itemName as baseItemName, unitIconName, IMPROVEMENT_INFO, sameItem, buildingFamily, RULES, HORSE_MOUNTED, MAX_WALL_UPGRADES, upgradeWallsCost, wallsUpgradeName, wallsRepairing, wallLevelLabel, theName } from '../data';
 import { effectiveProduction, errorsWhere, isProductionOrder, refusalLine, orderCity, productionQueue, queueAfterBuild, setProductionQueue, toggleBuy } from '../orders';
 import { distance, hexEq, tileIndex } from '../hex';
@@ -312,9 +312,19 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
   // Egypt's Royal Tomb work: none of its cities builds or grows (core `economy`), and every panel says so.
   const tombStopped = city.owner === view.me && tombWorking(view);
   const fallLine = capitalFallLine(view, city);
+  const queuedRaze = city.owner === view.me
+    ? orders.find((o): o is Extract<Order, { type: 'Raze' }> => o.type === 'Raze' && o.city === city.id)
+    : undefined;
+  const effectiveRazing = queuedRaze ? queuedRaze.razing !== false : Boolean(city.razing);
+  const showingRazing = city.owner === view.me ? effectiveRazing : Boolean(city.visible && city.razing);
+  const projectedRazePop = city.owner === view.me ? projectedPopulationForRaze(city, orders, tombStopped, view) : city.population;
+  const razeTurns = Math.max(1, projectedRazePop);
   // Healing, fire and bounty scroll with the list instead of riding in the sticky head: the head stays a name and three numbers, so the build cards keep the room.
   const status = (
     <>
+      {showingRazing && <div className="cp-status cp-exposed" data-testid="city-razing-status">
+        <span>Razing — loses 1 population/turn ({razeTurns} {razeTurns === 1 ? 'turn' : 'turns'} left){city.owner === view.me && !noGold ? ' · +10 Gold/turn' : ''}</span>
+      </div>}
       {capMark && !(capMark.own && city.owner === view.me) && <div className="cp-capital"><CapitalNote view={view} mark={capMark} testId="city-capital" /></div>}
       {/* Rome's Colonia and Egypt's tomb: public goal cities, named with whose goal it is and who scores now. */}
       {goalCitiesAt(view, city.id).map((g) => <div key={g.kind} className="cp-capital cp-goal-city" data-testid={`city-goal-${g.kind}`}>
@@ -369,33 +379,57 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
   }
 
   const queue = productionQueue(orders, city.id, d.producing, d.production_queue);
-  const razeOrdered = orders.some((o) => o.type === 'Raze' && o.city === city.id);
-  const razeGold = city.population * 10;
+  const razeGold = projectedRazePop * 10;
   const losses = razeLosses(view, city, orders);
   const lossLines = razeLossLines(losses);
   const razeWorks = [...losses.works, ...losses.goals].map(razeWorkText);
+  const turnLabel = razeTurns === 1 ? '1 turn' : `${razeTurns} turns`;
+  const razeToggleRow = (() => {
+    if (city.razing) {
+      if (queuedRaze && queuedRaze.razing === false) {
+        return <div className="raze-row">
+          <p>Stopping raze this turn: remaining {city.population} population kept, growth resumes.</p>
+          <button className="btn" onClick={() => editOrders((list) => list.filter((o) => !(o.type === 'Raze' && o.city === city.id)))}>Stop ordered · Undo</button>
+        </div>;
+      }
+      return <div className="raze-row">
+        <p>Razing is on: loses 1 population each turn ({turnLabel} left), growth paused{noGold ? '.' : ', +10 Gold/turn.'}</p>
+        <button className="btn" disabled={view.finished} onClick={() => editOrders((list) => [...list.filter((o) => !(o.type === 'Raze' && o.city === city.id)), { type: 'Raze', city: city.id, razing: false }], 'commit')}>Stop razing</button>
+      </div>;
+    }
+    if (queuedRaze && queuedRaze.razing !== false) {
+      return <div className="raze-row">
+        <p>Razing starts this turn: −1 population/turn ({turnLabel} left), growth paused{noGold ? '.' : ', +10 Gold/turn.'}</p>
+        <button className="btn" onClick={() => editOrders((list) => list.filter((o) => !(o.type === 'Raze' && o.city === city.id)))}>Raze ordered · Undo</button>
+      </div>;
+    }
+    return <div className="raze-row">
+      <p>Loses 1 population each turn while on ({turnLabel} to destroy){razeWorks.length ? ` and destroys ${razeWorks.join(' and ')} at 0 population` : ''}: growth paused{noGold ? '.' : ', +10 Gold per population.'}</p>
+      <button className="btn danger" disabled={view.finished || !!d.raze_blocker} onClick={() => setRazeConfirm(true)}>Raze city</button>
+    </div>;
+  })();
   // One compact block: the confirm replaces the idle row in place, so a captured city's build list sits no lower than it must.
   const razeControl = d.captured && city.owner === view.me && <section className="cp-block cp-raze" data-testid="city-raze">
     <div className="cp-sub">Raze</div>
-    {d.raze_blocker && <p role="note" className="prod-blocked">{d.raze_blocker}</p>}
-    {razeConfirm && !razeOrdered ? <div role="alertdialog" aria-label={`Raze ${city.name}?`} aria-modal="true" data-testid="raze-confirm">
-      <p>Raze {city.name}? It destroys:</p>
+    {d.raze_blocker && !city.razing && <p role="note" className="prod-blocked">{d.raze_blocker}</p>}
+    {razeConfirm && !effectiveRazing ? <div role="alertdialog" aria-label={`Raze ${city.name}?`} aria-modal="true" data-testid="raze-confirm">
+      <p>{projectedRazePop <= 1
+        ? `Raze ${city.name}? Destroys it at the end of this turn (unless retaken):`
+        : `Raze ${city.name}? Loses 1 population each turn (${turnLabel} to destroy, growth paused). At 0 population it destroys:`}</p>
       <ul className="raze-loses">
         {lossLines.length ? lossLines.map((line, i) => <li key={line} className={i < razeWorks.length ? 'raze-vp' : undefined}>{line}</li>) : <li>the city</li>}
       </ul>
-      {noGold ? <p>Its tiles are released.</p> : <p>Its tiles are released and you gain {razeGold} Gold.</p>}
+      {noGold
+        ? <p>Its tiles are released at 0 population. Turning Raze off or losing the city stops razing.</p>
+        : <p>You gain 10 Gold per population removed (+{razeGold} Gold total if completed). Turning Raze off or losing the city stops razing.</p>}
       <div className="raze-buttons">
         <button className="btn" onClick={() => setRazeConfirm(false)}>Cancel</button>
         <button className="btn danger confirm" autoFocus onClick={() => {
-          editOrders((list) => [...list.filter((o) => orderCity(o) !== city.id), { type: 'Raze', city: city.id }], 'commit');
+          editOrders((list) => [...list.filter((o) => !(o.type === 'Raze' && o.city === city.id)), { type: 'Raze', city: city.id, razing: true }], 'commit');
           setRazeConfirm(false);
         }}>Confirm Raze</button>
       </div>
-    </div> : <div className="raze-row">
-      <p>Burns the city{razeWorks.length ? ` and destroys ${razeWorks.join(' and ')}` : ''}: its tiles are released{noGold ? '.' : `; you gain ${razeGold} Gold.`}</p>
-      {razeOrdered ? <button className="btn" onClick={() => editOrders((list) => list.filter((o) => !(o.type === 'Raze' && o.city === city.id)))}>Raze ordered · Undo</button>
-        : <button className="btn danger" disabled={view.finished || !!d.raze_blocker} onClick={() => setRazeConfirm(true)}>Raze city</button>}
-    </div>}
+    </div> : razeToggleRow}
   </section>;
   const pendingQueue = orders.some((o) => (o.type === 'SetProductionQueue' || o.type === 'SetProduction') && o.city === city.id);
   const producing = effectiveProduction(orders, city.id, d.producing);
@@ -419,8 +453,9 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
   const nileSurplus = egyptBuilding ? -(yields.sources.find((src) => src.label.startsWith('The Nile: surplus Food builds'))?.yields.food ?? 0) : 0;
   // The Inca's Food Tribute: no city grows while it runs (core `rules::cities::process_cities`).
   const payingTribute = city.owner === view.me && !!view.players.find((p) => p.id === view.me)?.food_tribute;
-  const turnsToGrow = buildChanged
-    ? d.resistance > 0 || egyptBuilding || payingTribute ? null
+  const razeChanged = effectiveRazing !== !!city.razing;
+  const turnsToGrow = buildChanged || razeChanged
+    ? effectiveRazing || d.resistance > 0 || egyptBuilding || payingTribute ? null
       : d.food_stored + surplus >= d.growth_threshold ? 1
       : surplus > 0 ? Math.max(1, Math.ceil((d.growth_threshold - d.food_stored) / surplus)) : null
     : d.turns_to_grow;
@@ -428,7 +463,7 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
   const productionWarning = cityProductionWarning(city, orders, owner?.faction, view);
   // Occupation lock: a frozen city's build list is replaced by this note.
   const occupiedLine = cityOccupiedLine(view, city);
-  const growth = growthProgress(city, buildChanged ? { turnsToGrow, surplus } : undefined);
+  const growth = growthProgress(city, buildChanged || razeChanged ? { turnsToGrow, surplus, razing: effectiveRazing } : undefined);
   const unlockItems = growth?.unlocks ?? [];
   const unlockNames = unlockItems.map((item) => itemName(item, owner?.faction)).join(', ');
   // One rule, one wording (legatum-ui): "Grows to N · unlocks X" everywhere this is shown
@@ -456,9 +491,10 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
   // The Inca's Food Tribute (core `rules::cities`): every city's surplus Food goes to it, so none grows.
   // `tributeHolds`: no growth because of the Tribute (any surplus, not starving or resisting);
   // `tributeTaking`: it also takes Food this turn (the transfer rows).
-  const tributeHolds = payingTribute && d.resistance === 0 && growth?.state !== 'starving' && growth?.state !== 'shortage';
+  const tributeHolds = payingTribute && !effectiveRazing && d.resistance === 0 && growth?.state !== 'starving' && growth?.state !== 'shortage';
   const tributeTaking = tributeHolds && surplus > 0;
-  const growthTurns = tombStopped && d.resistance === 0 ? 'Paused'
+  const growthTurns = effectiveRazing && d.resistance === 0 ? 'Paused'
+    : tombStopped && d.resistance === 0 ? 'Paused'
     : tributeHolds ? 'Tribute'
     : egyptBuilding && d.resistance === 0 ? 'Food builds instead'
     : growth?.state === 'resisting' ? 'Paused'
@@ -478,7 +514,8 @@ export function CityPanel({ city, view, peek = false }: { city: CityView; view: 
       {tributeTaking && <div className="bd-row bd-total"><span>Left to grow</span><span>0</span></div>}
       <div className="bd-row"><span>Stored</span><span><Amount n={`${d.food_stored}/${d.growth_threshold}`} unit="Food" /></span></div>
       <div className="bd-note"><Amounts text={
-        growth?.state === 'starving' ? `Stored Food runs out and ${city.name} loses 1 population in ${growth.turns} turn${growth.turns === 1 ? '' : 's'}. Build a Farm or a Granary to add Food.`
+        effectiveRazing && d.resistance === 0 ? `Growth is paused while ${city.name} is being razed.`
+          : growth?.state === 'starving' ? `Stored Food runs out and ${city.name} loses 1 population in ${growth.turns} turn${growth.turns === 1 ? '' : 's'}. Build a Farm or a Granary to add Food.`
           : growth?.state === 'resisting' ? `No growth during resistance (${d.resistance} turns).`
           : tombStopped ? TOMB_CITY_NOTE
           : tributeHolds ? `Until the Tribute is paid, ${city.name} doesn't grow. Any surplus Food goes to the Tribute.`

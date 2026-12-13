@@ -1868,26 +1868,30 @@ impl Planner<'_> {
     /// Burn a captured city only when the visible counterattack outweighs the troops that can
     /// hold it. Compare the loot and denied recapture against its expected retained value.
     pub(crate) fn plan_raze(&mut self) {
-        let mut raze = Vec::new();
+        let mut raze_on = Vec::new();
+        let mut raze_off = Vec::new();
+        let mut active_raze_cities = Vec::new();
         for (i, city) in self.ctx.own_cities.iter().enumerate() {
             let Some(detail) = &city.detail else { continue };
             if !detail.captured || detail.raze_blocker.is_some() {
+                if city.razing {
+                    raze_off.push(city.id);
+                }
                 continue;
             }
             // Hard Rome cannot train Settlers, so burning conquered cities destroys
             // irreplaceable empire capacity (audit showed Hard Rome razing >50% of captures).
             // Only allow razing if the city is forecast to fall this exact turn.
-            if (self.faction == Faction::Rome
+            let want_raze = if (self.faction == Faction::Rome
                 && self.hard_defense()
                 && !self.defense_risk(city, None).falls)
                 || self.rome_finish_keeps(detail.former_owner)
             {
-                continue;
-            }
-            // Hard Germany (#1351): raze a captured non-capital 0-VP Forge-less city if it is
-            // the sole blocker to immediately winning/holding via +2 live VP Ruhr Foundries.
-            if self.faction == Faction::Germany
+                false
+            } else if self.faction == Faction::Germany
                 && self.difficulty == legatum_core::AiDifficulty::Hard
+                && city.population <= 1
+                && !self.defense_risk(city, None).falls
                 && self.forge_open()
                 && self.goal_pending()
                 && !city.original_capital
@@ -1902,54 +1906,89 @@ impl Planner<'_> {
                         && short <= legatum_core::goals::spec(self.faction).vp
                 })
             {
-                raze.push(city.id);
-                continue;
-            }
-            if self.decisions.raze_value > 0 {
-                if self.raze_by_value(i, city) {
-                    raze.push(city.id);
-                }
-                continue;
-            }
-            let pressure = (self.ctx.threat[i] - self.ctx.barbarian_threat[i]).max(0);
-            let defense = self.local_defense(city).max(1);
-            if pressure <= defense
-                || pressure.saturating_mul(100)
-                    < defense.saturating_mul(self.decisions.raze_pressure_percent)
-            {
-                continue;
-            }
-            let loss_chance = ((pressure - defense) * 100 / pressure).clamp(0, 100);
-            let keep = city_keep_value(city)
-                + (crate::raze::held_vp_at_city(city) + self.own_capital_vp(city))
-                    * crate::raze::VP_GOLD;
-            let former_threatens = detail.former_owner.is_some_and(|owner| {
-                self.ctx
-                    .enemy_units
-                    .iter()
-                    .any(|u| u.owner == owner && u.military && u.pos.distance(city.pos) <= 3)
-            });
-            let denial = if former_threatens {
-                keep * loss_chance / 100
+                // Hard Germany (#1351): raze a captured non-capital 0-VP Forge-less city on its
+                // final tick if it is the sole blocker to immediately winning/holding via +2 live
+                // VP Ruhr Foundries.
+                true
+            } else if self.decisions.raze_value > 0 {
+                self.raze_by_value(i, city)
             } else {
-                0
-            } + (self.rival_capital_vp(city) + self.capital_restore_vp(city))
-                * crate::raze::VP_GOLD
-                * loss_chance
-                / 100;
-            let loot = city.population.saturating_mul(10) / 2;
-            let retained = keep * (100 - loss_chance) / 100;
-            if loot + denial > retained {
-                raze.push(city.id);
+                let risk = self.defense_risk(city, None);
+                let pressure = (self.ctx.threat[i] - self.ctx.barbarian_threat[i]).max(0);
+                let defense = self.local_defense(city).max(1);
+                if risk.falls
+                    || pressure <= defense
+                    || pressure.saturating_mul(100)
+                        < defense.saturating_mul(self.decisions.raze_pressure_percent)
+                {
+                    false
+                } else {
+                    let loss_chance = ((pressure - defense) * 100 / pressure).clamp(0, 100);
+                    let keep = city_keep_value(city)
+                        + (crate::raze::held_vp_at_city(city) + self.own_capital_vp(city))
+                            * crate::raze::VP_GOLD;
+                    let former_threatens = detail.former_owner.is_some_and(|owner| {
+                        self.ctx.enemy_units.iter().any(|u| {
+                            u.owner == owner && u.military && u.pos.distance(city.pos) <= 3
+                        })
+                    });
+                    // Only a final-tick raze (pop <= 1) destroys the city this turn and denies
+                    // the site; a multi-turn raze survives turn T.
+                    let destroys_now = city.population <= 1;
+                    let denial = if destroys_now {
+                        (if former_threatens {
+                            keep * loss_chance / 100
+                        } else {
+                            0
+                        }) + (self.rival_capital_vp(city) + self.capital_restore_vp(city))
+                            * crate::raze::VP_GOLD
+                            * loss_chance
+                            / 100
+                    } else {
+                        0
+                    };
+                    let no_gold = data::no_gold_rules(
+                        self.view().rule_experiments.faction_rules_off,
+                        self.faction,
+                    );
+                    let loot = if no_gold {
+                        0
+                    } else {
+                        legatum_core::data::RAZE_GOLD_PER_POP * (100 - loss_chance) / 100
+                    };
+                    let retained = keep * (100 - loss_chance) / 100;
+                    loot + denial > retained
+                }
+            };
+            if want_raze {
+                active_raze_cities.push((city.id, city.population <= 1));
+                if !city.razing {
+                    raze_on.push(city.id);
+                }
+            } else if city.razing {
+                raze_off.push(city.id);
             }
         }
-        for city in raze {
-            self.orders.retain(|o| {
-                !matches!(o,
-                Order::SetProduction { city: id, .. } | Order::SetProductionQueue { city: id, .. }
-                | Order::BuyItem { city: id, .. } if *id == city)
+        for (city, final_turn) in active_raze_cities {
+            self.orders.retain(|o| match o {
+                Order::BuyItem { city: id, .. } if *id == city => false,
+                Order::SetProduction { city: id, .. }
+                | Order::SetProductionQueue { city: id, .. }
+                    if *id == city && final_turn =>
+                {
+                    false
+                }
+                _ => true,
             });
-            self.orders.push(Order::Raze { city });
+        }
+        for city in raze_on {
+            self.orders.push(Order::Raze { city, razing: true });
+        }
+        for city in raze_off {
+            self.orders.push(Order::Raze {
+                city,
+                razing: false,
+            });
         }
     }
 
@@ -7987,7 +8026,7 @@ mod raze_tests {
     fn captured_city_facing_former_owners_counterattack_is_razed_but_safe_city_is_kept() {
         let pos = Hex::new(8, 8);
         let mut view = ViewBuilder::new(20, 18)
-            .city(1, ME, pos, 3)
+            .city(1, ME, pos, 1)
             .unit(20, ENEMY, UnitKind::Spearman, Hex::new(9, 8))
             .unit(21, ENEMY, UnitKind::Spearman, Hex::new(9, 9))
             .unit(22, ENEMY, UnitKind::Spearman, Hex::new(8, 9))
@@ -8000,8 +8039,16 @@ mod raze_tests {
         let mut p = crate::fixture::planner(&view, 7);
         p.plan_raze();
         assert!(p.orders.contains(&Order::Raze {
-            city: view.cities[0].id
+            city: view.cities[0].id,
+            razing: true,
         }));
+
+        // Multi-turn raze (pop 2) survives turn T, so it does not count immediate site denial.
+        let mut pop2 = view.clone();
+        pop2.cities[0].population = 2;
+        let mut p2 = crate::fixture::planner(&pop2, 7);
+        p2.plan_raze();
+        assert!(!p2.orders.iter().any(|o| matches!(o, Order::Raze { .. })));
 
         view.units.clear();
         let mut p = crate::fixture::planner(&view, 7);
@@ -10322,15 +10369,20 @@ mod coastal_fish_tests {
             p.orders
                 .iter()
                 .filter_map(|o| match o {
-                    Order::Raze { city } => Some(*city),
+                    Order::Raze { city, razing: true } => Some(*city),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         };
+        assert!(
+            razed(&v).is_empty(),
+            "pop-2 blocker survives this turn, so immediate-win Ruhr shortcut must not fire"
+        );
+        v.cities[5].population = 1;
         assert_eq!(
             razed(&v),
             vec![legatum_core::CityId(6)],
-            "2 VP short razes sole Forge-less non-capital blocker"
+            "2 VP short razes sole pop-1 Forge-less non-capital blocker"
         );
         v.standings[0].vp = 10;
         assert!(
