@@ -335,6 +335,224 @@ describe('the turn report line', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0].text).toBe('Waypost Seven was attacked: 120 → 0 health by a Spearman from Byzantium, and it is at 0 health');
   });
+
+  it('reports Walls-only damage without calling it a loss of city health (#1723)', () => {
+    const { client, attackers, view, own } = setup();
+    city = own;
+    const before = variant(client.view(0), { hp: 200, wallsHp: 179 });
+    const after = variant(view, { hp: 200, wallsHp: 169 });
+    const rangedHit = battle(attackers[0], 10, 200, { ranged: true, damage_to_attacker: 0 });
+    const lines = formatEvents([rangedHit], contextFromViews(before, after));
+
+    const siege = lines.find((l) => l.category === 'attack')!;
+    expect(siege.text).toBe('Waypost Seven was attacked: Walls 179 → 169 by a Spearman from Byzantium');
+    expect(siege.hp).toEqual([{ text: 'Walls 179 → 169', tone: 'bad' }]);
+    expect(siege.details[0]).toContain('−10 Walls');
+    expect(siege.details[0]).not.toContain('health');
+    expect(siege.details[1]).toContain('city health stayed at 200');
+
+    const combat = lines.find((l) => l.category === 'combat')!;
+    expect(combat.text).toContain('−10 Walls (169 Walls left)');
+    expect(combat.text).not.toContain('−10 health');
+    expect(combat.hp).toEqual([{ text: '−10 Walls', tone: 'bad' }]);
+    expect(combat.details[1]).toContain('Dealt 10 to Walls (179 → 169), no health lost');
+
+    // Melee Walls-only hit also reports Walls loss and remaining Walls instead of health.
+    const meleeHit = battle(attackers[0], 10, 200, { ranged: false, damage_to_attacker: 12 });
+    const meleeLines = formatEvents([meleeHit], contextFromViews(before, after));
+    const meleeCombat = meleeLines.find((l) => l.category === 'combat')!;
+    expect(meleeCombat.text).toContain('defender −10 Walls, attacker −12 health (169 Walls left)');
+    expect(meleeCombat.hp).toEqual([{ text: '−10 Walls', tone: 'bad' }, { text: '−12 health', tone: 'good' }]);
+
+    // Combined melee assault fully absorbed by Walls.
+    const combined = formatEvents([battle(attackers[0], 6, 200), battle(attackers[1], 4, 200)], contextFromViews(before, after));
+    const combinedCombat = combined.find((l) => l.category === 'combat')!;
+    expect(combinedCombat.text).toContain('(169 Walls left)');
+    expect(combinedCombat.details[0]).toContain('dealt 6 to Walls');
+    expect(combinedCombat.details[1]).toContain('dealt 4 to Walls');
+
+    // Fallback when cityWallsBefore is absent but cityHpBefore shows HP stayed at 200.
+    const ctxNoWalls = { ...contextFromViews(before, after), cityWallsBefore: undefined };
+    const fallbackLines = formatEvents([rangedHit], ctxNoWalls);
+    expect(fallbackLines.find((l) => l.category === 'attack')!.text).toBe('Waypost Seven was attacked: −10 Walls by a Spearman from Byzantium');
+    expect(fallbackLines.find((l) => l.category === 'combat')!.text).toContain('−10 Walls (no health lost)');
+  });
+
+  it('separates Walls and city health losses when a hit breaches Walls (#1723)', () => {
+    const { client, attackers, view, own } = setup();
+    city = own;
+    const before = variant(client.view(0), { hp: 200, wallsHp: 20 });
+    const after = variant(view, { hp: 170, wallsHp: 0 });
+    const breachHit = battle(attackers[0], 50, 170, { ranged: true, damage_to_attacker: 0 });
+    const lines = formatEvents([breachHit], contextFromViews(before, after));
+
+    const siege = lines.find((l) => l.category === 'attack')!;
+    expect(siege.text).toBe('Waypost Seven was attacked: Walls 20 → 0, 200 → 170 health by a Spearman from Byzantium');
+    expect(siege.hp).toEqual([
+      { text: 'Walls 20 → 0', tone: 'bad' },
+      { text: '200 → 170 health', tone: 'bad' },
+    ]);
+    expect(siege.details[0]).toContain('−20 Walls and −30 health');
+
+    const combat = lines.find((l) => l.category === 'combat')!;
+    expect(combat.text).toContain('−20 Walls and −30 health (170 health left)');
+    expect(combat.hp).toEqual([
+      { text: '−20 Walls', tone: 'bad' },
+      { text: '−30 health', tone: 'bad' },
+    ]);
+    expect(combat.details[1]).toContain('Dealt 20 to Walls (breached) and 30 to city health');
+
+    // Multi-strike sequence: strike 1 chips Walls (20 -> 5), strike 2 breaches + overflows (5 Walls + 15 HP), strike 3 hits HP (15 HP).
+    const multi = formatEvents([
+      battle(attackers[0], 15, 170, { ranged: true, damage_to_attacker: 0 }),
+      battle(attackers[1], 20, 170, { ranged: true, damage_to_attacker: 0 }),
+      battle(attackers[2], 15, 170, { ranged: true, damage_to_attacker: 0 }),
+    ], contextFromViews(before, after));
+    const multiSiege = multi.find((l) => l.category === 'attack')!;
+    expect(multiSiege.text).toBe('Waypost Seven was attacked: Walls 20 → 0, 200 → 170 health by 3 Spearmen from Byzantium');
+    expect(multiSiege.details[0]).toContain('−15 Walls.');
+    expect(multiSiege.details[1]).toContain('−5 Walls and −15 health.');
+    expect(multiSiege.details[2]).toContain('−15 health.');
+    const multiCombats = multi.filter((l) => l.category === 'combat');
+    expect(multiCombats).toHaveLength(1);
+    expect(multiCombats[0].text).toContain('−20 Walls and −30 health (170 health left)');
+    expect(multiCombats[0].hp).toEqual([
+      { text: '−20 Walls', tone: 'bad' },
+      { text: '−30 health', tone: 'bad' },
+    ]);
+    expect(multiCombats[0].details[0]).toContain('−15 Walls');
+    expect(multiCombats[0].details[1]).toContain('−5 Walls and −15 health');
+    expect(multiCombats[0].details[2]).toContain('−15 health');
+  });
+
+  it('keeps unwalled city combat and siege lines unchanged (#1723)', () => {
+    const { client, attackers, view, own } = setup();
+    city = own;
+    const before = variant(client.view(0), { hp: 200, wallsHp: 0 });
+    const after = variant(view, { hp: 160, wallsHp: 0 });
+    const hit = battle(attackers[0], 40, 160, { ranged: true, damage_to_attacker: 0 });
+    const lines = formatEvents([hit], contextFromViews(before, after));
+
+    const siege = lines.find((l) => l.category === 'attack')!;
+    expect(siege.text).toBe('Waypost Seven was attacked: 200 → 160 health by a Spearman from Byzantium');
+    expect(siege.hp).toEqual([{ text: '200 → 160 health', tone: 'bad' }]);
+    expect(siege.details[0]).toContain('−40 health');
+
+    const combat = lines.find((l) => l.category === 'combat')!;
+    expect(combat.text).toContain('−40 health (160 left)');
+    expect(combat.hp).toEqual([{ text: '−40 health', tone: 'bad' }]);
+  });
+
+  it('caps health debit at observed loss when single or multiple hits breach Walls and end at 0 HP (#1723)', () => {
+    const { client, attackers, view, own } = setup();
+    city = own;
+    const before = variant(client.view(0), { hp: 10, wallsHp: 5 });
+    const after = variant(view, { hp: 0, wallsHp: 0 });
+
+    // Single hit: 5 Walls, 10 health, 25 damage (10 carried past 0 HP).
+    const single = battle(attackers[0], 25, 0, { ranged: true, damage_to_attacker: 0 });
+    const [singleHit] = cityHits([single], (o) => o === 0, () => 'Spearman', () => 10, () => 5);
+    expect(singleHit).toMatchObject({ before: 10, after: 0, lost: 10, wallsBefore: 5, wallsAfter: 0, wallsLost: 5 });
+    expect(singleHit.strikes[0]).toMatchObject({ wallsDamage: 5, hpDamage: 10, pastDamage: 10 });
+
+    const singleLines = formatEvents([single], contextFromViews(before, after));
+    const singleSiege = singleLines.find((l) => l.category === 'attack')!;
+    expect(singleSiege.text).toBe('Waypost Seven was attacked: Walls 5 → 0, 10 → 0 health by a Spearman from Byzantium, and it is at 0 health');
+    expect(singleSiege.details[0]).toContain('−5 Walls and −10 health.');
+    expect(singleSiege.details[0]).not.toContain('−20 health');
+    const singleCombat = singleLines.find((l) => l.category === 'combat')!;
+    expect(singleCombat.text).toContain('−5 Walls and −10 health, the city fell to 0 health');
+    expect(singleCombat.text).not.toContain('−20 health');
+    expect(singleCombat.details[1]).toContain('Dealt 5 to Walls (breached) and 10 to city health (10 carried past 0 health)');
+
+    // Multiple ranged hits: [3, 10, 12] -> Walls 3+2+0=5, health 0+8+2=10, past 0+0+10=10.
+    const multiEvents = [
+      battle(attackers[0], 3, 0, { ranged: true, damage_to_attacker: 0 }),
+      battle(attackers[1], 10, 0, { ranged: true, damage_to_attacker: 0 }),
+      battle(attackers[2], 12, 0, { ranged: true, damage_to_attacker: 0 }),
+    ];
+    const [multiHit] = cityHits(multiEvents, (o) => o === 0, () => 'Spearman', () => 10, () => 5);
+    expect(multiHit.strikes.map((s) => [s.wallsDamage, s.hpDamage, s.pastDamage])).toEqual([
+      [3, 0, 0],
+      [2, 8, 0],
+      [0, 2, 10],
+    ]);
+    const multiLines = formatEvents(multiEvents, contextFromViews(before, after));
+    const multiSiege = multiLines.find((l) => l.category === 'attack')!;
+    expect(multiSiege.text).toBe('Waypost Seven was attacked: Walls 5 → 0, 10 → 0 health by 3 Spearmen from Byzantium, and it is at 0 health');
+    expect(multiSiege.details[0]).toContain('−3 Walls.');
+    expect(multiSiege.details[1]).toContain('−2 Walls and −8 health.');
+    expect(multiSiege.details[2]).toContain('−2 health.');
+    const multiCombats = multiLines.filter((l) => l.category === 'combat');
+    expect(multiCombats).toHaveLength(1);
+    expect(multiCombats[0].text).toContain('−5 Walls and −10 health, the city fell to 0 health');
+    expect(multiCombats[0].details[0]).toContain('−3 Walls');
+    expect(multiCombats[0].details[1]).toContain('−2 Walls and −8 health');
+    expect(multiCombats[0].details[2]).toContain('−2 health');
+    expect(multiCombats[0].details[2]).not.toContain('−12 health');
+
+    // Two ranged hits on one city that exhaust both Walls and health: [8, 17] -> hit 1 takes 5 Walls + 3 HP, hit 2 takes 7 HP (10 carried past 0).
+    const twoHitEvents = [
+      battle(attackers[0], 8, 0, { ranged: true, damage_to_attacker: 0 }),
+      battle(attackers[1], 17, 0, { ranged: true, damage_to_attacker: 0 }),
+    ];
+    const [twoHit] = cityHits(twoHitEvents, (o) => o === 0, () => 'Spearman', () => 10, () => 5);
+    expect(twoHit.strikes.map((s) => [s.wallsDamage, s.hpDamage, s.pastDamage])).toEqual([
+      [5, 3, 0],
+      [0, 7, 10],
+    ]);
+    const twoHitLines = formatEvents(twoHitEvents, contextFromViews(before, after));
+    expect(twoHitLines.find((l) => l.category === 'attack')!.text)
+      .toBe('Waypost Seven was attacked: Walls 5 → 0, 10 → 0 health by 2 Spearmen from Byzantium, and it is at 0 health');
+    const twoHitCombat = twoHitLines.filter((l) => l.category === 'combat');
+    expect(twoHitCombat).toHaveLength(1);
+    expect(twoHitCombat[0].text).toContain('−5 Walls and −10 health, the city fell to 0 health');
+    expect(twoHitCombat[0].hp).toEqual([
+      { text: '−5 Walls', tone: 'bad' },
+      { text: '−10 health', tone: 'bad' },
+    ]);
+    expect(twoHitCombat[0].details[0]).toContain('−5 Walls and −3 health');
+    expect(twoHitCombat[0].details[1]).toContain('−7 health');
+    expect(twoHitCombat[0].details[1]).not.toContain('−17 health');
+
+    // Combined melee assault ending at 0 HP with past-zero carry: [15, 10] -> hit 1 takes 5 Walls + 10 HP, hit 2 is already at 0 HP.
+    const combinedEvents = [battle(attackers[0], 15, 0), battle(attackers[1], 10, 0)];
+    const combinedLines = formatEvents(combinedEvents, contextFromViews(before, after));
+    const combinedCombat = combinedLines.find((l) => l.category === 'combat')!;
+    expect(combinedCombat.details[0]).toContain('dealt 5 to Walls and 10 to city health');
+    expect(combinedCombat.details[1]).toContain('dealt 10 damage (already at 0 health)');
+  });
+
+  it('never infers Walls from unchanged 0 HP and shows total damage only when starting bars are unknown (#1723)', () => {
+    const { client, attackers, view, own } = setup();
+    city = own;
+    const hit = battle(attackers[0], 10, 0, { ranged: true, damage_to_attacker: 0 });
+
+    // Already at 0 HP with unknown Walls: must not infer Walls or debit health.
+    const zeroBefore = variant(client.view(0), { hp: 0, wallsHp: 0 });
+    const zeroAfter = variant(view, { hp: 0, wallsHp: 0 });
+    const ctxZeroUnknownWalls = { ...contextFromViews(zeroBefore, zeroAfter), cityWallsBefore: undefined };
+    const [zeroHit] = cityHits([hit], (o) => o === 0, () => 'Spearman', () => 0);
+    expect(zeroHit.wallsLost).toBeUndefined();
+    expect(zeroHit.lost).toBe(0);
+    const zeroLines = formatEvents([hit], ctxZeroUnknownWalls);
+    const zeroSiege = zeroLines.find((l) => l.category === 'attack')!;
+    expect(zeroSiege.text).toBe('Waypost Seven was attacked: 10 damage by a Spearman from Byzantium, and it is at 0 health');
+    expect(zeroSiege.text).not.toContain('Walls');
+    const zeroCombat = zeroLines.find((l) => l.category === 'combat')!;
+    expect(zeroCombat.text).toContain('10 damage (already at 0 health)');
+    expect(zeroCombat.text).not.toContain('Walls');
+    expect(zeroCombat.text).not.toContain('−10 health');
+
+    // Both cityHpBefore and cityWallsBefore unknown, ending at 0 HP: total damage only.
+    const ctxUnknown = { ...contextFromViews(null, zeroAfter), cityHpBefore: undefined, cityWallsBefore: undefined };
+    const [unknownHit] = cityHits([hit], (o) => o === 0, () => 'Spearman');
+    expect(unknownHit.splitKnown).toBe(false);
+    const unknownLines = formatEvents([hit], ctxUnknown);
+    expect(unknownLines.find((l) => l.category === 'attack')!.text).toBe('Waypost Seven was attacked: 10 damage by a Spearman from Byzantium, and it is at 0 health');
+    expect(unknownLines.find((l) => l.category === 'combat')!.text).toContain('10 damage, the city fell to 0 health');
+    expect(unknownLines.find((l) => l.category === 'combat')!.text).not.toContain('−10 health');
+  });
 });
 
 describe('a threat before any hit lands (#1665)', () => {
