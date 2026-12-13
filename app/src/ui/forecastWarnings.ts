@@ -286,10 +286,19 @@ export function disbandUnitLabel(view: PlayerView): string | null {
   const faction = view.players.find((p) => p.id === view.me)?.faction;
   const name = itemName({ kind: 'Unit', unit: unit.kind }, faction);
   if (unit.city !== null) {
-    const city = view.cities.find((c) => c.id === unit.city)?.name ?? `City #${unit.city}`;
-    return `${name} (completing in ${city})`;
+    const city = view.cities.find((c) => c.id === unit.city)?.name;
+    return city ? `${name} (completing in ${city})` : `${name} (completing in a city)`;
   }
-  return `${name} #${unit.unit}`;
+  const pos = (unit.unit !== null ? view.units.find((u) => u.id === unit.unit)?.pos : undefined) ?? unit.pos;
+  const near = pos
+    ? view.cities.filter((c) => c.owner === view.me)
+        .map((c) => ({ c, at: distance(c.pos, pos) }))
+        .sort((a, b) => a.at - b.at || a.c.id - b.c.id)[0]
+    : undefined;
+  if (!near) return name;
+  if (near.at === 0) return `${name} in ${near.c.name}`;
+  if (near.at <= 3) return `${name} near ${near.c.name}`;
+  return `${name} (${near.at} tiles from ${near.c.name})`;
 }
 
 export function bankruptcyWarning(view: PlayerView): string | null {
