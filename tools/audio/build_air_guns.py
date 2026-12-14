@@ -10,7 +10,7 @@ Each take is a burst built from one recorded gunshot, the same CC BY 4.0 recordi
 The shot is repeated at an aircraft gun's rate of fire with fixed small changes of pitch and level per round,
 so both takes are deterministic. No GPL audio is used.
 
-Run (python3 -I) after build_gpl.py, which rewrites every GPL entry of the manifest:
+Run (python3 -I) after build_audio.py, import_0ad.py, build_later.py, build_aztec.py and build_pd_audio.py:
   python3 -I tools/audio/build_air_guns.py <path to shot.mp3>
   node app/scripts/audio-credits.mjs
 """
