@@ -416,21 +416,20 @@ pub struct Levy {
     pub resources: Vec<Resource>,
 }
 
-/// Units of empire `p` that a Levy on `resources` would leave unsupplied: those that use one of
-/// the resources the empire has supply of now. A unit whose resource the empire has no deposit
-/// of is unsupplied already and gives nothing up.
+/// Units of empire `p` (land/sea units and hangared aircraft) that a Levy on `resources` would
+/// leave unsupplied: those that use one of the resources the empire has supply of now. A unit
+/// whose resource the empire has no deposit of is unsupplied already and gives nothing up.
 pub fn levy_users(state: &GameState, p: PlayerId, resources: &[Resource]) -> u32 {
     let held: Vec<Resource> = resources
         .iter()
         .copied()
         .filter(|r| supply_before_levy(state, p, *r) > 0)
         .collect();
-    // Units on the map only: a hangared aircraft shares the unit id space but is not one.
+    // Land/sea units and hangared aircraft (`SupplyUser::Unit`), not siege loads or buildings.
     crate::resources::current_users(state, p)
         .into_iter()
         .filter(|(user, r)| {
-            matches!(user, crate::resources::SupplyUser::Unit { unit } if state.units.contains_key(unit))
-                && held.contains(r)
+            matches!(user, crate::resources::SupplyUser::Unit { .. }) && held.contains(r)
         })
         .count() as u32
 }
