@@ -737,7 +737,7 @@ class HumanReplayTests(unittest.TestCase):
         self.assertEqual(hb.gate_text(report, paired=False).split(" (")[0], "Gate: no verdict")
 
     def test_checked_in_games_are_anonymised_orders_only(self) -> None:
-        games = hb.human_replay.load_games(hb.DEFAULT_GAMES)
+        games = hb.human_replay.load_games(hb.DEFAULT_GAMES, category=None)
         self.assertGreaterEqual(sum(g["recorded"]["faction"] == "Rome" for g in games), 2)
         self.assertIn("held_out", {g["split"] for g in games})
         for g in games:
@@ -748,6 +748,11 @@ class HumanReplayTests(unittest.TestCase):
                 self.assertEqual(set(turn), {"turn", "orders", "seat"})
             state = json.loads(__import__("gzip").decompress(
                 __import__("base64").b64decode(data["state"]["data"])).decode("utf-8"))
+            seat = int(data["seat"])
+            self.assertTrue(state["players"][seat]["alive"], f"{g['id']}: subject seat {seat} must be alive")
+            seat_cities = sum(1 for c in state["cities"].values() if c["owner"] == seat)
+            self.assertGreaterEqual(seat_cities, 1, f"{g['id']}: subject seat {seat} must own at least 1 city")
+            self.assertGreaterEqual(len(data["turns"]), 1, f"{g['id']}: fixture must have recorded turns")
             names = {p["name"] for p in state["players"]} | {p["name"] for p in state["setup"]["players"]}
             for name in names:
                 self.assertRegex(name, r"^(Player|AI) \d+$")
