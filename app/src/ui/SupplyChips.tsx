@@ -79,7 +79,8 @@ export function depositRows(s: SupplyView, view?: Pick<PlayerView, 'cities'>, fa
   if (!view || !s.deposits?.length) return s.supplied;
   const parts: [string, number][] = [];
   for (const d of s.deposits) {
-    const label = `${name}${d.mined ? ` with ${aWorks(s.resource)}` : ''}, ${placeName(view, d.hex) ?? 'in your land'}`;
+    const cause = [d.pillaged && 'pillaged', d.blocked && 'occupied by the enemy'].filter(Boolean).join(' and ');
+    const label = `${name}${d.mined ? ` with ${aWorks(s.resource)}` : ''}, ${placeName(view, d.hex) ?? 'in your land'}${cause ? ` (${cause})` : ''}`;
     if (faction === 'Germany' && d.supply % 2 === 0) parts.push([label, d.supply / 2], [GERMANY_DOUBLE_ROW, d.supply / 2]);
     else parts.push([label, d.supply]);
   }
