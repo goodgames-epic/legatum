@@ -29,11 +29,19 @@ async function opening(faction: 'Athens' | 'Egypt' = 'Athens') {
 }
 
 describe('welcome', () => {
-  it('teaches how to move the map before anything else', async () => {
-    const { view, ctx } = await opening();
+  it('teaches how to move the map before anything else on desktop, and drops straight into the first live step on touch and phone', async () => {
+    const { view, city, ctx } = await opening();
     view.turn = 1;
     expect(advisorSuggestion(ctx(), [], [])).toMatchObject({ id: 'welcome', detail: 'Drag the map, or use WASD or the arrow keys, to look around. Scroll to zoom.' });
-    expect(advisorSuggestion({ ...ctx(), touch: true }, [], [])).toMatchObject({ id: 'welcome', detail: 'Drag to move the map. Pinch to zoom.' });
+    for (const mobile of [{ touch: true }, { phone: true }, { touch: true, phone: true }]) {
+      const first = advisorSuggestion({ ...ctx(), ...mobile }, [], []);
+      expect(first).toMatchObject({ id: `city:${city.id}`, current: 0, detail: 'Drag to move the map. Pinch to zoom.' });
+      // Once the player selects the city or submits an order, the pan/zoom line steps aside.
+      expect(advisorSuggestion({ ...ctx([], { kind: 'city', id: city.id }), ...mobile }, [], [])?.detail).toBeUndefined();
+    }
+    // Later turns still show the Turn report lesson even if welcome was never manually clicked.
+    view.turn = 2;
+    expect(advisorSuggestion({ ...ctx(), phone: true }, [], [])).toMatchObject({ id: 'report' });
   });
 });
 
@@ -389,9 +397,9 @@ describe('one decision at a time', () => {
       .toEqual({ instruction: `Tap ${action}, or move it, or tap Skip this turn.`, target: { kind: 'control', name: 'fortify' } });
   });
 
-  it('teaches the welcome and the Turn report in touch words on a touch screen', async () => {
+  it('teaches the Turn report in touch words on a touch screen', async () => {
     const { view, ctx } = await opening();
-    expect(advisorSuggestion({ ...ctx(), touch: true }, [], [])?.why).toContain('where to tap');
+    expect(advisorSuggestion({ ...ctx(), touch: true }, [], [])?.steps[0]?.instruction).toMatch(/^Tap /);
     view.turn = 2;
     expect(advisorSuggestion(ctx(), ['welcome'], [])?.steps[0]).toMatchObject({ instruction: 'Press L to open it.', key: 'L' });
     expect(advisorSuggestion({ ...ctx(), touch: true }, ['welcome'], [])?.steps[0]).toEqual({ instruction: 'Tap This Turn, then Turn report.', key: undefined, target: null });
