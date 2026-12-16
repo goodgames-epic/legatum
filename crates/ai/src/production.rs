@@ -3654,8 +3654,8 @@ impl Planner<'_> {
     }
 
     /// What a city with nothing worth building runs instead (Sam, 2026-11-22: never junk such as
-    /// a late Scout): a Gold project when the treasury is losing Gold or research is finished,
-    /// otherwise Science. `want` (a human city's Gold or Science focus) overrides the choice.
+    /// a late Scout): a Gold project when losing Gold, research is done, or Hard Germany is under
+    /// 1,200 Gold, else Science. `want` (human Gold/Science focus) overrides the choice.
     pub(crate) fn idle_project(
         &self,
         d: &legatum_core::view::CityDetail,
@@ -3666,7 +3666,12 @@ impl Planner<'_> {
             let research_done = self.view().research.known.len() >= legatum_core::TechId::ALL.len();
             if self.no_gold() {
                 Science
-            } else if self.view().economy.gold_per_turn.total <= 0 || research_done {
+            } else if self.view().economy.gold_per_turn.total <= 0
+                || research_done
+                || (self.faction == Faction::Germany
+                    && self.difficulty == AiDifficulty::Hard
+                    && self.view().economy.gold < 1200)
+            {
                 Gold
             } else {
                 Science
@@ -4824,6 +4829,7 @@ impl Planner<'_> {
                                 | Faction::Byzantium
                                 | Faction::Switzerland
                                 | Faction::Russia
+                                | Faction::Germany
                         ))
                     || (rome_hard && cities >= 2);
                 let want_core = match building {
@@ -4842,6 +4848,7 @@ impl Planner<'_> {
                                 | Faction::Aztecs
                                 | Faction::Switzerland
                                 | Faction::Russia
+                                | Faction::Germany
                         )
                     }
                     B::Roadworks => hard && self.faction == Faction::Inca,
