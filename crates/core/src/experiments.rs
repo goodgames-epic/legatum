@@ -595,7 +595,7 @@ impl RuleExperiments {
                 match (name, value) {
                     ("start-settlers", 0..=8) => self.start_settlers = value as u8,
                     ("mongols-commerce-gold", 2..=8) => self.mongols_commerce_gold = Some(value),
-                    ("tech-cost-percent", 1..=100) => self.tech_cost_percent = Some(value as u8),
+                    ("tech-cost-percent", 1..=255) => self.tech_cost_percent = Some(value as u8),
                     ("decadence-slope", 0..=1000) => {
                         self.decadence_slope = (value != DEFAULT_DECADENCE_SLOPE).then_some(value)
                     }

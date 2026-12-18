@@ -9,7 +9,7 @@ import { touchHaptic } from '../../feel/haptics';
 import { FACTION_SHEETS } from '../../factionSheets';
 import { MAX_PLAYERS } from '../../gameSetup';
 import { RANDOM_PORTRAIT_URL, largePortraitUrl, leaderPortraitUrl } from '../../brand/ornaments';
-import { activeCount, addSlot, DIFFICULTY_INFO, gameLine, LEVEL_LABEL, levelOf, lockedFor, MAP_SIZES, mapSizeLabel, MIN_SEATS, notes, offeredLevels, removeSlot, setBlitz, setDifficulty, setMapSize, setSlot, type AiLevel, type FactionChoice, type Lobby, type MapSizeId } from '../../lobby';
+import { activeCount, addSlot, DIFFICULTY_INFO, GAME_PACES, gameLine, LEVEL_LABEL, levelOf, lockedFor, MAP_SIZES, mapSizeLabel, MIN_SEATS, notes, offeredLevels, PACE_INFO, removeSlot, setBlitz, setDifficulty, setMapSize, setPace, setSlot, type AiLevel, type FactionChoice, type Lobby, type MapSizeId } from '../../lobby';
 import { randomSeed, useLobbyFlow } from '../../lobbyFlow';
 import { sharedTeams, watchingAll } from '../../lobbySeats';
 import { blitzCardLines } from '../../score';
@@ -194,6 +194,14 @@ export function SoloSetup() {
         ))}
       </div>
       {notes(lobby).map((n) => <p key={n} className="m-hint">{n}</p>)}
+
+      {!lobby.blitz && <>
+      <div className="m-sec">Game pace<small>{PACE_INFO[lobby.pace ?? 'Standard']}</small></div>
+      <div className="m-seg" role="radiogroup" aria-label="Game pace">
+        {GAME_PACES.map((p) => <button key={p} type="button" role="radio" aria-checked={(lobby.pace ?? 'Standard') === p} className={(lobby.pace ?? 'Standard') === p ? 'on' : ''}
+          onClick={() => { touchHaptic('select'); setLobby(setPace(lobby, p)); }}>{p}</button>)}
+      </div>
+      </>}
 
       <ul className="m-rows m-setup-more">
         <li><button type="button" className="m-row quiet" aria-expanded={more} onClick={() => { touchHaptic('select'); setMore(!more); }} data-testid="setup-more">

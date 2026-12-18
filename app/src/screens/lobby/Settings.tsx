@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { gameLine, offeredLevels, setBlitz, DIFFICULTY_INFO, LEVEL_LABEL, MAP_SIZES, levelOf, mapSizeLabel, notes, setDifficulty, setMapSize, type AiLevel, type Lobby, type MapSizeId } from '../../lobby';
+import { gameLine, offeredLevels, setBlitz, DIFFICULTY_INFO, GAME_PACES, LEVEL_LABEL, MAP_SIZES, PACE_INFO, PACE_SUB, levelOf, mapSizeLabel, notes, setDifficulty, setMapSize, setPace, type AiLevel, type GamePace, type Lobby, type MapSizeId } from '../../lobby';
 import { speechRecognitionSupported } from '../../liveFeedback';
 import { randomSeed } from './randomSeed';
 
@@ -72,6 +72,11 @@ export function Settings({ lobby, onChange }: { lobby: Lobby; onChange?: (l: Lob
       </>}
       <Segmented label="Map size" value={typeof lobby.mapSize === 'string' ? lobby.mapSize : 'Custom'} options={sizes}
         onChange={onChange && ((mapSize: MapSizeId | 'Custom') => { if (mapSize !== 'Custom') onChange(setMapSize(lobby, mapSize)); })} />
+      {lobby.mode === 'solo' && !lobby.blitz && (
+        <Segmented label="Game pace" value={lobby.pace ?? 'Standard'}
+          options={GAME_PACES.map((p) => ({ id: p, label: p, sub: PACE_SUB[p], tip: PACE_INFO[p] }))}
+          onChange={onChange && ((pace: GamePace) => onChange(setPace(lobby, pace)))} />
+      )}
       {lobby.mode === 'host' && <div className="lobby-field">
         <label className="lbl" htmlFor="turn-timer">Turn timer</label>
         <select className="lobby-select" id="turn-timer" value={lobby.turnTimerSeconds ?? 0} disabled={!onChange}

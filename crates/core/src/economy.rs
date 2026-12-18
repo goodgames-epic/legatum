@@ -1527,7 +1527,7 @@ pub fn tech_cost(state: &GameState, p: crate::types::PlayerId, tech: TechId) -> 
     if let Some(percent) = state.setup.rule_experiments.tech_cost_percent {
         let discounted = b.total * i32::from(percent) / 100;
         b.add(
-            format!("Experimental tech cost ({percent}%)"),
+            format!("Game pace research price ({percent}%)"),
             discounted - b.total,
         );
     }

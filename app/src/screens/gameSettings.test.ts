@@ -58,6 +58,17 @@ describe('game settings', () => {
     expect(html).not.toContain('reaching');
   });
 
+  it('sends a higher research price for the Epic and Marathon game pace', () => {
+    const lobby = newLobby('solo', '42');
+    expect(lobby.pace ?? 'Standard').toBe('Standard');
+    expect(buildSetup(lobby, undefined, false)).not.toHaveProperty('rule_experiments');
+    expect(buildSetup({ ...lobby, pace: 'Epic' }, undefined, false).rule_experiments).toEqual({ tech_cost_percent: 150 });
+    expect(buildSetup({ ...lobby, pace: 'Marathon' }, undefined, false).rule_experiments).toEqual({ tech_cost_percent: 200 });
+    const html = renderToStaticMarkup(createElement(Settings, { lobby, onChange: () => {} }));
+    expect(html).toContain('aria-label="Game pace"');
+    expect(renderToStaticMarkup(createElement(Settings, { lobby: newLobby('host', '42'), onChange: () => {} }))).not.toContain('aria-label="Game pace"');
+  });
+
   it('keeps live game feedback and the map seed in a closed Advanced section', () => {
     const html = renderToStaticMarkup(createElement(Settings, { lobby: newLobby('solo', '42'), onChange: () => {} }));
     const adv = html.slice(html.indexOf('<details class="lobby-advanced"'));

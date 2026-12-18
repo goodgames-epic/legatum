@@ -154,6 +154,20 @@ fn experimental_research_percent_applies_after_diffusion() {
             cost.parts.iter().map(|part| part.1).sum::<i32>(),
             cost.total
         );
+        // Game pace: Epic and Marathon raise the price above 100%.
+        for percent in [150u8, 200] {
+            s.setup.rule_experiments.tech_cost_percent = Some(percent);
+            let cost = economy::tech_cost(&s, P0, tech);
+            assert_eq!(
+                cost.total,
+                diffused * i32::from(percent) / 100,
+                "{tech:?} {percent}"
+            );
+            assert_eq!(
+                cost.parts.iter().map(|part| part.1).sum::<i32>(),
+                cost.total
+            );
+        }
     }
 }
 

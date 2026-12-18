@@ -46,6 +46,30 @@ export interface Lobby {
   blitz?: boolean;
   /** What picking Blitz set (the map and the empire count), so picking Standard again undoes it only if the player has not changed them. */
   blitzApplied?: { mapSize: MapSizeId; empires: number };
+  /** Game pace (solo lobby): Epic and Marathon raise research prices so each era lasts longer. Absent means Standard. */
+  pace?: GamePace;
+}
+
+/** Game pace: how long each era lasts. Only research prices change; Standard sends nothing to the engine. */
+export type GamePace = 'Standard' | 'Epic' | 'Marathon';
+export const GAME_PACES: readonly GamePace[] = ['Standard', 'Epic', 'Marathon'];
+/** Research price in percent of Standard (the engine's `rule_experiments.tech_cost_percent`). */
+export const PACE_TECH_COST: Record<GamePace, number | null> = { Standard: null, Epic: 150, Marathon: 200 };
+export const PACE_SUB: Record<GamePace, string> = { Standard: 'Normal research', Epic: 'Research +50%', Marathon: 'Research ×2' };
+export const PACE_INFO: Record<GamePace, string> = {
+  Standard: 'Research costs the normal price.',
+  Epic: 'Research costs 50% more, so each era lasts longer.',
+  Marathon: 'Research costs twice as much: the longest eras.',
+};
+export const LOBBY_PACE_KEY = 'legatum.lobby.pace';
+export function readPacePreference(): GamePace {
+  const value = localGet(LOBBY_PACE_KEY);
+  return GAME_PACES.includes(value as GamePace) ? value as GamePace : 'Standard';
+}
+/** Set the game pace and remember it for the next game. */
+export function setPace(l: Lobby, pace: GamePace): Lobby {
+  localSet(LOBBY_PACE_KEY, pace);
+  return { ...l, pace };
 }
 
 export const MIN_SEATS = 2;
@@ -189,7 +213,9 @@ function freeForAll(l: Lobby): Lobby {
 
 export function newLobby(mode: LobbyMode, seed: string): Lobby {
   const preference = readDifficultyPreference();
-  const lobby = freeForAll({ mode, slots: [], mapSize: 'Standard', seed, ...levelFields(preference?.level ?? 'Hard') });
+  const pace = mode === 'solo' ? readPacePreference() : 'Standard';
+  const lobby = freeForAll({ mode, slots: [], mapSize: 'Standard', seed, ...levelFields(preference?.level ?? 'Hard'),
+    ...(pace !== 'Standard' ? { pace } : {}) });
   rememberDifficulty(lobby);
   return lobby;
 }
@@ -446,8 +472,10 @@ export function buildSetup(l: Lobby, own: Owned = owned()): GameSetup {
     // Teams chosen in the lobby are the only starting alliances: new setups never set `ai_alliances`.
     // Deals (rules 61): Gold in offers, gifts to met empires, Open Borders. On in every new game; a loaded save keeps its own setup.
     deals: true };
-  // Blitz: the engine sets the turn limit and the rules itself, so the setup says only that.
-  if (l.blitz) setup.blitz = true;
+  // Blitz: the engine sets the turn limit and the rules itself, so the setup says only that (and no game pace).
+  if (l.blitz) { setup.blitz = true; return setup; }
+  const techCost = PACE_TECH_COST[l.pace ?? 'Standard'];
+  if (techCost !== null) setup.rule_experiments = { ...setup.rule_experiments, tech_cost_percent: techCost };
   return setup;
 }
 
