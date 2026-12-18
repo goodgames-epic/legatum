@@ -365,6 +365,16 @@ pub struct RuleExperiments {
     /// Experimental research price as a percent of normal cost, after diffusion and city research.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tech_cost_percent: Option<u8>,
+    /// Game pace: Production price of units, buildings, wonders and improvements as a percent of
+    /// the normal price (Gold purchases follow, since they are priced from Production).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_cost_percent: Option<u8>,
+    /// Extra hexes added to every faction's minimum distance between cities.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub city_gap_extra: u8,
+    /// Game pace: amount goals (the Swiss hoard) as a percent of the written amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_scale_percent: Option<u8>,
     /// Every team starts having met every other: for fixtures that test treaties without
     /// exploring (a team's first contact is otherwise recorded as units and cities see each other).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -525,6 +535,19 @@ impl RuleExperiments {
     /// `data::min_city_gap` with the switched-off faction rules applied.
     pub fn min_city_gap(self, faction: crate::Faction) -> i32 {
         crate::data::min_city_gap_rules(self.faction_rules_off, faction)
+            + i32::from(self.city_gap_extra)
+    }
+
+    /// `cost` at the game pace's Production price.
+    pub fn paced_production(self, cost: i32) -> i32 {
+        self.production_cost_percent
+            .map_or(cost, |percent| cost * i32::from(percent) / 100)
+    }
+
+    /// `amount` at the game pace's goal scale.
+    pub fn paced_goal(self, amount: i32) -> i32 {
+        self.goal_scale_percent
+            .map_or(amount, |percent| amount * i32::from(percent) / 100)
     }
 
     /// `data::available_to_player` with the switched-off faction rules applied.
@@ -596,6 +619,11 @@ impl RuleExperiments {
                     ("start-settlers", 0..=8) => self.start_settlers = value as u8,
                     ("mongols-commerce-gold", 2..=8) => self.mongols_commerce_gold = Some(value),
                     ("tech-cost-percent", 1..=255) => self.tech_cost_percent = Some(value as u8),
+                    ("production-cost-percent", 1..=255) => {
+                        self.production_cost_percent = Some(value as u8)
+                    }
+                    ("city-gap-extra", 0..=5) => self.city_gap_extra = value as u8,
+                    ("goal-scale-percent", 1..=255) => self.goal_scale_percent = Some(value as u8),
                     ("decadence-slope", 0..=1000) => {
                         self.decadence_slope = (value != DEFAULT_DECADENCE_SLOPE).then_some(value)
                     }
@@ -640,6 +668,15 @@ impl RuleExperiments {
     /// Faction price before trained-Settler escalation.
     /// Great Works keep their standard prices. Optional overrides replace base drawbacks.
     pub fn base_production_cost(self, faction: crate::Faction, item: crate::ProductionItem) -> i32 {
+        self.paced_production(self.unpaced_production_cost(faction, item))
+    }
+
+    /// `base_production_cost` before the game pace's Production price.
+    pub fn unpaced_production_cost(
+        self,
+        faction: crate::Faction,
+        item: crate::ProductionItem,
+    ) -> i32 {
         use crate::ProductionItem;
         match item {
             ProductionItem::Unit { unit } => self.unit_stats_for(faction, unit).cost,
@@ -661,7 +698,9 @@ impl RuleExperiments {
     }
 
     pub fn settler_cost_step(self) -> i32 {
-        crate::data::SETTLER_COST_STEP + if self.settler_escalation { 100 } else { 0 }
+        self.paced_production(
+            crate::data::SETTLER_COST_STEP + if self.settler_escalation { 100 } else { 0 },
+        )
     }
 
     /// City upkeep for an empire of `cities` cities: each costs
@@ -748,7 +787,7 @@ mod tests {
         );
         for flag in [
             "tech-cost-percent=0",
-            "tech-cost-percent=101",
+            "tech-cost-percent=256",
             "start-settlers=9",
             "unknown",
         ] {

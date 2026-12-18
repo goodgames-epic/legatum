@@ -459,9 +459,9 @@ impl Planner<'_> {
                         // spending it to meet this war denies the imminent finish.
                         let spendable = defenders.iter().find(|p| p.id == *owner).map_or(0, |p| {
                             if p.faction == legatum_core::Faction::Switzerland
-                                && p.gold >= legatum_core::goals::SWISS_HOARD_GOLD - *cost
+                                && p.gold >= legatum_core::goals::hoard_gold(v.rule_experiments) - *cost
                             {
-                                (p.gold - legatum_core::goals::SWISS_HOARD_GOLD).max(0)
+                                (p.gold - legatum_core::goals::hoard_gold(v.rule_experiments)).max(0)
                             } else {
                                 p.gold
                             }

@@ -116,7 +116,7 @@ export function blockerText(view: PlayerView, blocker: SiteBlocker): string {
   if ('Foreign' in blocker) return `Foreign territory (${empireOfPlayer(view, blocker.Foreign)})`;
   const { city, owner, distance } = blocker.TooClose;
   const who = owner === view.me ? '' : ` of ${empireOfPlayer(view, owner)}`;
-  return distance === 0 ? `${city}${who} already stands here` : `Too close to ${city}${who} (${tiles(distance)} away); cities must be at least ${minCityGap(view.players.find((p) => p.id === view.me)?.faction ?? 'Athens') + 1} tiles apart`;
+  return distance === 0 ? `${city}${who} already stands here` : `Too close to ${city}${who} (${tiles(distance)} away); cities must be at least ${minCityGap(view.players.find((p) => p.id === view.me)?.faction ?? 'Athens', view.rule_experiments) + 1} tiles apart`;
 }
 
 /** The tile card's founding reason, with the hidden-city signal kept anonymous. */

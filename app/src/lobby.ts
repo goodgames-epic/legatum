@@ -50,17 +50,21 @@ export interface Lobby {
   pace?: GamePace;
 }
 
-/** Game pace: how long each era lasts. Only research prices change; Standard sends nothing to the engine. */
+/** Game pace: how long each era lasts. Research, Production, the Swiss hoard and World Age prices all scale by the same percent; Standard sends none of them. */
 export type GamePace = 'Standard' | 'Epic' | 'Marathon';
 export const GAME_PACES: readonly GamePace[] = ['Standard', 'Epic', 'Marathon'];
-/** Research price in percent of Standard (the engine's `rule_experiments.tech_cost_percent`). */
+/** Price in percent of Standard (the engine's `tech_cost_percent`, `production_cost_percent`, `goal_scale_percent` and `objective_scale`). */
 export const PACE_TECH_COST: Record<GamePace, number | null> = { Standard: null, Epic: 150, Marathon: 200 };
-export const PACE_SUB: Record<GamePace, string> = { Standard: 'Normal research', Epic: 'Research +50%', Marathon: 'Research ×2' };
+export const PACE_SUB: Record<GamePace, string> = { Standard: 'Normal speed', Epic: 'Costs +50%', Marathon: 'Costs ×2' };
 export const PACE_INFO: Record<GamePace, string> = {
-  Standard: 'Research costs the normal price.',
-  Epic: 'Research costs 50% more, so each era lasts longer.',
-  Marathon: 'Research costs twice as much: the longest eras.',
+  Standard: 'Research and Production cost the normal price.',
+  Epic: 'Research, units, buildings and Gold goals cost 50% more, so each era lasts longer.',
+  Marathon: 'Research, units, buildings and Gold goals cost twice as much: the longest eras.',
 };
+/** My version: cities stand one tile further apart than the standard rules. */
+export const CITY_GAP_EXTRA = 1;
+/** My version: city upkeep in percent of the standard rules, so a wide empire pays more. */
+export const CITY_UPKEEP_PERCENT = 150;
 export const LOBBY_PACE_KEY = 'legatum.lobby.pace';
 export function readPacePreference(): GamePace {
   const value = localGet(LOBBY_PACE_KEY);
@@ -472,10 +476,14 @@ export function buildSetup(l: Lobby, own: Owned = owned()): GameSetup {
     // Teams chosen in the lobby are the only starting alliances: new setups never set `ai_alliances`.
     // Deals (rules 61): Gold in offers, gifts to met empires, Open Borders. On in every new game; a loaded save keeps its own setup.
     deals: true };
-  // Blitz: the engine sets the turn limit and the rules itself, so the setup says only that (and no game pace).
+  // Blitz: the engine sets the turn limit and the rules itself, so the setup says only that (no game pace, none of this version's rules).
   if (l.blitz) { setup.blitz = true; return setup; }
-  const techCost = PACE_TECH_COST[l.pace ?? 'Standard'];
-  if (techCost !== null) setup.rule_experiments = { ...setup.rule_experiments, tech_cost_percent: techCost };
+  setup.rule_experiments = { city_gap_extra: CITY_GAP_EXTRA, city_upkeep_percent: CITY_UPKEEP_PERCENT };
+  const pace = PACE_TECH_COST[l.pace ?? 'Standard'];
+  if (pace !== null) {
+    setup.rule_experiments = { ...setup.rule_experiments, tech_cost_percent: pace, production_cost_percent: pace,
+      goal_scale_percent: pace, objective_scale: pace };
+  }
   return setup;
 }
 

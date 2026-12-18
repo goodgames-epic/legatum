@@ -72,7 +72,7 @@ export function foundCityBlocker(view: PlayerView, pos: Hex, brief = false): str
   if (typeof blocker === 'object' && 'Foreign' in blocker)
     return `This tile belongs to ${empireOfPlayer(view, blocker.Foreign)}${brief ? '' : ': found cities on land you or nobody owns.'}`;
   if (typeof blocker === 'object' && 'TooClose' in blocker) {
-    const gap = minCityGap(view.players.find((p) => p.id === view.me)?.faction ?? 'Athens');
+    const gap = minCityGap(view.players.find((p) => p.id === view.me)?.faction ?? 'Athens', view.rule_experiments);
     const near = blocker.TooClose;
     // The first Settler is trained in its capital: the refusal also says what to do next (UX review, 2026-11-21).
     const reason = near.distance === 0 ? `${near.city} already stands here` : `Too close to ${near.city}`;

@@ -20,7 +20,8 @@ it('the lobby offers no rule experiment, and setups and room configs carry no sw
   act(() => root.render(<Settings lobby={lobby} onChange={() => {}} />));
   expect(host.querySelector('[data-testid=rule-experiments]')).toBeNull();
   expect(host.textContent).not.toContain('World Ages (experiment)');
-  expect('rule_experiments' in buildSetup(lobby)).toBe(false);
+  // My version: every setup carries the wider city spacing and higher city upkeep.
+  expect(buildSetup(lobby).rule_experiments).toEqual({ city_gap_extra: 1, city_upkeep_percent: 150 });
   expect('rule_experiments' in configFromLobby(newLobby('host', '42'))).toBe(false);
 });
 

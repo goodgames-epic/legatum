@@ -121,7 +121,7 @@ impl Planner<'_> {
         // A share of the whole treasury or more is capped at the treasury: all of it goes.
         let drops_below = share >= i64::from(total)
             || i64::from(bounty) * i64::from(total) / share.max(1) - i64::from(bounty)
-                < i64::from(legatum_core::goals::SWISS_HOARD_GOLD);
+                < i64::from(legatum_core::goals::hoard_gold(v.rule_experiments));
         if drops_below {
             50 * legatum_core::goals::spec(Faction::Switzerland).vp as i32
         } else {
@@ -431,7 +431,7 @@ impl Planner<'_> {
             return false;
         }
         let income = self.view().economy.gold_per_turn.total;
-        let goal = legatum_core::goals::SWISS_HOARD_GOLD;
+        let goal = legatum_core::goals::hoard_gold(self.view().rule_experiments);
         let horizon =
             (legatum_core::data::EXPECTED_GAME_TURNS.saturating_sub(self.view().turn) as i32).min(
                 if self.difficulty == legatum_core::AiDifficulty::Hard
@@ -517,7 +517,7 @@ impl Planner<'_> {
             && self.goal_pending()
             && v.economy.gold_per_turn.total > 0
         {
-            let remaining = (legatum_core::goals::SWISS_HOARD_GOLD - self.gold_left).max(0);
+            let remaining = (legatum_core::goals::hoard_gold(self.view().rule_experiments) - self.gold_left).max(0);
             let income = v.economy.gold_per_turn.total;
             best_score = best_score.max(score(
                 legatum_core::goals::spec(self.faction).vp,
@@ -592,7 +592,7 @@ impl Planner<'_> {
                     // its threshold (held or still to bank) even when this turn's income
                     // is negative.
                     reserve = reserve.max(
-                        legatum_core::goals::SWISS_HOARD_GOLD
+                        legatum_core::goals::hoard_gold(self.view().rule_experiments)
                             .saturating_sub(v.economy.gold_per_turn.total.min(0)),
                     );
                 }

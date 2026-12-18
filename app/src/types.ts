@@ -1807,6 +1807,17 @@ export interface RuleSwitches {
   faction_rules_off?: string[];
   start_met?: boolean;
   start_settlers?: number;
+  tech_cost_percent?: number;
+  /** Game pace: Production price in percent of Standard. */
+  production_cost_percent?: number;
+  /** Extra tiles added to every minimum distance between cities. */
+  city_gap_extra?: number;
+  /** Game pace: the Swiss hoard in percent of the written amount. */
+  goal_scale_percent?: number;
+  /** City upkeep in percent of normal. */
+  city_upkeep_percent?: number;
+  /** World Age posted prices in percent of the written prices. */
+  objective_scale?: number;
   walls_cost?: number;
   decadence_slope?: number; vp_target?: number;
   /** Experiment: a city can't buy a military unit while an enemy unit at War is within 2 tiles. */

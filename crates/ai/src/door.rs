@@ -244,7 +244,7 @@ impl Planner<'_> {
         let deficit = (-self.planned_net_gold(0)).max(0);
         let solvency = self.deficit_reserve();
         let hoard = if self.hoard_held() {
-            legatum_core::goals::SWISS_HOARD_GOLD + deficit
+            legatum_core::goals::hoard_gold(self.view().rule_experiments) + deficit
         } else {
             0
         };

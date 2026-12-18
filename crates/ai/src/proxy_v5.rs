@@ -948,12 +948,12 @@ impl Plan<'_> {
                 let h = self.ctx.hex_at(i);
                 if field[i] == UNREACHABLE
                     || self.ctx.settler_danger[i]
-                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP)
+                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                     || self
                         .ctx
                         .enemy_units
                         .iter()
-                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP)
+                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                 {
                     return None;
                 }

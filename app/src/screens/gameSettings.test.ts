@@ -19,7 +19,7 @@ describe('game settings', () => {
     const plain = buildSetup(newLobby('solo', '42'));
     expect(plain.turn_limit).toBeNull();
     expect(plain).not.toHaveProperty('blitz');
-    expect(plain).not.toHaveProperty('rule_experiments');
+    expect(plain.rule_experiments).toEqual({ city_gap_extra: 1, city_upkeep_percent: 150 });
     const lobby = setBlitz(newLobby('solo', '42'), true);
     expect(lobby.mapSize).toBe('Small');
     const setup = buildSetup(lobby);
@@ -27,7 +27,7 @@ describe('game settings', () => {
     expect(setup).not.toHaveProperty('rule_experiments');
     expect(setup.players).toHaveLength(4);
     const { blitz: _blitz, ...rest } = setup;
-    expect(rest).toEqual(buildSetup({ ...lobby, blitz: false }));
+    expect({ ...rest, rule_experiments: undefined }).toEqual({ ...buildSetup({ ...lobby, blitz: false }), rule_experiments: undefined });
   });
 
   it('trims a big lobby when Blitz is picked, and puts Standard back only if nothing was changed', () => {
@@ -58,12 +58,14 @@ describe('game settings', () => {
     expect(html).not.toContain('reaching');
   });
 
-  it('sends a higher research price for the Epic and Marathon game pace', () => {
+  it('sends higher prices for the Epic and Marathon game pace, and wider, costlier cities always', () => {
     const lobby = newLobby('solo', '42');
     expect(lobby.pace ?? 'Standard').toBe('Standard');
-    expect(buildSetup(lobby, undefined, false)).not.toHaveProperty('rule_experiments');
-    expect(buildSetup({ ...lobby, pace: 'Epic' }, undefined, false).rule_experiments).toEqual({ tech_cost_percent: 150 });
-    expect(buildSetup({ ...lobby, pace: 'Marathon' }, undefined, false).rule_experiments).toEqual({ tech_cost_percent: 200 });
+    const mine = { city_gap_extra: 1, city_upkeep_percent: 150 };
+    expect(buildSetup(lobby).rule_experiments).toEqual(mine);
+    const paced = (p: number) => ({ ...mine, tech_cost_percent: p, production_cost_percent: p, goal_scale_percent: p, objective_scale: p });
+    expect(buildSetup({ ...lobby, pace: 'Epic' }).rule_experiments).toEqual(paced(150));
+    expect(buildSetup({ ...lobby, pace: 'Marathon' }).rule_experiments).toEqual(paced(200));
     const html = renderToStaticMarkup(createElement(Settings, { lobby, onChange: () => {} }));
     expect(html).toContain('aria-label="Game pace"');
     expect(renderToStaticMarkup(createElement(Settings, { lobby: newLobby('host', '42'), onChange: () => {} }))).not.toContain('aria-label="Game pace"');

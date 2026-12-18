@@ -20,7 +20,7 @@ impl Plan<'_> {
             .iter()
             .any(|p| p.id == self.ctx.me && p.faction == Faction::Switzerland)
         {
-            reserve = reserve.max(legatum_core::goals::SWISS_HOARD_GOLD);
+            reserve = reserve.max(legatum_core::goals::hoard_gold(self.ctx.view.rule_experiments));
         }
         let mut offers = Vec::new();
         for c in &self.ctx.own_cities {

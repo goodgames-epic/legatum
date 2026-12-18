@@ -3,7 +3,7 @@ import { soundHooksForMoments } from './celebrate/feedback';
 import { namingMoments } from './celebrate/naming';
 import { DAMAGED_SAVE_MESSAGE, loadErrorMessage, olderRulesMessage, saveHasCurrentRules, saveRulesVersion } from './saveErrors';
 import { BUILD_ID, buildForSave, buildUrl, fetchVersions, handOffSave, navigate, pageLaunch } from './platform/versions';
-import { RULES } from './data';
+import { RULES, setGoalScale } from './data';
 import { buildLabel } from './buildLabel';
 import { momentsForTurn, type Moment } from './celebrate/moments';
 import { alarmsForTurn, type Alarm } from './celebrate/alarms';
@@ -3191,3 +3191,6 @@ if (typeof window !== 'undefined') {
     event.returnValue = '';
   });
 }
+
+// My version: goal texts follow this game's pace (the Swiss hoard).
+useGame.subscribe((s) => setGoalScale(s.views?.[s.seat]?.rule_experiments?.goal_scale_percent));

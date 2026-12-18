@@ -6200,7 +6200,7 @@ impl Planner<'_> {
         if !at_target {
             return 0;
         }
-        legatum_core::goals::SWISS_HOARD_GOLD + (-v.economy.gold_per_turn.total).max(0)
+        legatum_core::goals::hoard_gold(self.view().rule_experiments) + (-v.economy.gold_per_turn.total).max(0)
     }
 
     fn buy_emergency_defender(&mut self) -> bool {
@@ -6626,7 +6626,7 @@ impl Planner<'_> {
         // the purchase still leaves enough Gold to bank that award this turn.
         // Buying one can also finish the public VP race immediately.
         if self.faction == Faction::Switzerland {
-            let goal = legatum_core::goals::SWISS_HOARD_GOLD;
+            let goal = legatum_core::goals::hoard_gold(self.view().rule_experiments);
             let work_wins = self.view().standings.iter().any(|standing| {
                 standing.team == self.view().team && standing.vp + 2 >= standing.target
             });

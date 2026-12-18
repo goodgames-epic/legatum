@@ -87,7 +87,7 @@ impl Planner<'_> {
         if income <= 0 {
             return vp * 100;
         }
-        let hoard = legatum_core::goals::SWISS_HOARD_GOLD;
+        let hoard = legatum_core::goals::hoard_gold(self.view().rule_experiments);
         let turns = |gold: i32| ((hoard - gold).max(0) + income - 1) / income;
         let delay = turns(self.gold_left - cost) - turns(self.gold_left);
         // An uncapped game still ends around the expected length.

@@ -365,7 +365,7 @@ impl Planner<'_> {
     fn deal_gold(&self) -> i32 {
         let free = self.gold_left.max(0);
         if self.difficulty == legatum_core::AiDifficulty::Hard && self.hoard_held() {
-            let floor = legatum_core::goals::SWISS_HOARD_GOLD + (-self.planned_net_gold(0)).max(0);
+            let floor = legatum_core::goals::hoard_gold(self.view().rule_experiments) + (-self.planned_net_gold(0)).max(0);
             (free - floor).max(0)
         } else {
             free

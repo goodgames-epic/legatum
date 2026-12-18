@@ -81,8 +81,16 @@ pub fn cost_breakdown(state: &GameState, player: PlayerId, item: ProductionItem)
     let experimental = state
         .setup
         .rule_experiments
-        .base_production_cost(faction, item);
+        .unpaced_production_cost(faction, item);
     result.add("Balance override", experimental - modified);
+    result.add(
+        "Game pace production price",
+        state
+            .setup
+            .rule_experiments
+            .base_production_cost(faction, item)
+            - experimental,
+    );
     if item
         == (ProductionItem::Unit {
             unit: UnitKind::Settler,

@@ -83,7 +83,7 @@ fn v2_context(view: &PlayerView) -> Ctx<'_> {
                 || view
                     .cities
                     .iter()
-                    .any(|c| c.pos.distance(pos) <= MIN_CITY_GAP)
+                    .any(|c| c.pos.distance(pos) <= MIN_CITY_GAP + i32::from(view.rule_experiments.city_gap_extra))
             {
                 return None;
             }
@@ -809,12 +809,12 @@ impl Plan<'_> {
                 let h = self.ctx.hex_at(i);
                 if field[i] == UNREACHABLE
                     || self.ctx.in_danger(h)
-                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP)
+                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                     || self
                         .ctx
                         .enemy_units
                         .iter()
-                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP)
+                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                 {
                     return None;
                 }

@@ -589,7 +589,7 @@ impl PlaybookBrain {
             .iter()
             .any(|p| p.id == view.me && p.faction == Faction::Switzerland)
         {
-            wave_budget = wave_budget.max(legatum_core::goals::SWISS_HOARD_GOLD + 50);
+            wave_budget = wave_budget.max(legatum_core::goals::hoard_gold(view.rule_experiments) + 50);
         }
         if self.phase != Phase::Expand && view.economy.gold >= wave_budget {
             self.burst_open = true;
@@ -1907,12 +1907,12 @@ impl Plan<'_> {
                 let h = self.ctx.hex_at(i);
                 if field[i] == UNREACHABLE
                     || self.ctx.settler_danger[i]
-                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP)
+                    || self.sites.iter().any(|s| s.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                     || self
                         .ctx
                         .enemy_units
                         .iter()
-                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP)
+                        .any(|e| e.kind == UnitKind::Settler && e.pos.distance(h) <= MIN_CITY_GAP + i32::from(self.ctx.view.rule_experiments.city_gap_extra))
                 {
                     return None;
                 }

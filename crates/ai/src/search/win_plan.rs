@@ -761,7 +761,7 @@ fn refine_gold_spending(
     let mut available_gold = view.economy.gold - spent;
     let net_gpt = view.economy.gold_per_turn.total;
     let is_swiss = faction == Faction::Switzerland;
-    let hoard = goals::SWISS_HOARD_GOLD;
+    let hoard = goals::hoard_gold(view.rule_experiments);
     let goal_spec = goals::spec(faction);
     let swiss_goal = is_swiss
         && !goals::rule_switched_off(view.rule_experiments, goal_spec.rule)

@@ -64,6 +64,19 @@ pub enum GoalRule {
 
 /// Switzerland: the treasury a hoard needs.
 pub const SWISS_HOARD_GOLD: i32 = 5_000;
+
+/// The Swiss hoard at this game's pace (`RuleExperiments::goal_scale_percent`).
+pub fn hoard_gold(rules: RuleExperiments) -> i32 {
+    rules.paced_goal(SWISS_HOARD_GOLD)
+}
+
+/// `spec` with this game's pace applied to amount goals.
+fn paced(rules: RuleExperiments, mut spec: GoalSpec) -> GoalSpec {
+    if spec.rule == GoalRule::Hoard {
+        spec.target = hoard_gold(rules);
+    }
+    spec
+}
 /// The Swarm (`GoalRule::Swarm`): population sacrificed (calibrated 2026-10-07: 30, about a
 /// third of seats), now the Aztecs' New Fire.
 pub const AZTEC_NEW_FIRE_POPULATION: i32 = 30;
@@ -175,7 +188,7 @@ pub fn switched_off(state: &GameState, p: PlayerId) -> bool {
 /// The goal facts of a faction's own rule, as played under `rules`: a switched-off goal is worth
 /// no VP, so valuations that read `.vp` never plan around it.
 pub fn spec_in(rules: RuleExperiments, faction: Faction) -> GoalSpec {
-    let mut spec = spec(faction);
+    let mut spec = paced(rules, spec(faction));
     if rule_switched_off(rules, spec.rule) {
         spec.vp = 0;
     }
@@ -245,7 +258,7 @@ pub fn spec(faction: Faction) -> GoalSpec {
 
 /// The goal facts of empire `p` (its `rule`).
 pub fn spec_of(state: &GameState, p: PlayerId) -> GoalSpec {
-    spec_for(rule(state, p))
+    paced(state.setup.rule_experiments, spec_for(rule(state, p)))
 }
 
 /// The goal's target.
@@ -266,7 +279,7 @@ pub fn reached(state: &GameState, p: PlayerId) -> bool {
     let player = state.player(p);
     match rule(state, p) {
         GoalRule::None => false,
-        GoalRule::Hoard => player.gold >= rule_target(GoalRule::Hoard),
+        GoalRule::Hoard => player.gold >= hoard_gold(state.setup.rule_experiments),
         // the New Fire, the broadcast, the retirement and Scorched Earth are actions: the action
         // itself sets `faction_goal_done`.
         GoalRule::Swarm | GoalRule::Broadcast | GoalRule::Retire | GoalRule::ScorchedEarth => {
@@ -778,7 +791,7 @@ pub fn view(state: &GameState, p: PlayerId) -> Option<FactionGoalView> {
     let (value, target, label) = match rule {
         GoalRule::None => unreachable!("no goal has no view"),
         GoalRule::Hoard => {
-            let target = rule_target(GoalRule::Hoard);
+            let target = hoard_gold(state.setup.rule_experiments);
             (
                 player.gold.clamp(0, target),
                 target,

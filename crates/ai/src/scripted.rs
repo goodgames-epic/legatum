@@ -2221,7 +2221,7 @@ impl<'a> Planner<'a> {
             // Emergency defenders still bypass this ordinary purchase reserve.
             // Held, the hoard scores a live VP: only Gold above it (plus any deficit the
             // turn's income will draw down) is spendable on routine buys.
-            let hoard = legatum_core::goals::SWISS_HOARD_GOLD;
+            let hoard = legatum_core::goals::hoard_gold(self.view().rule_experiments);
             return defender.max(if self.hoard_held() {
                 hoard + (-self.planned_net_gold(0)).max(0)
             } else {

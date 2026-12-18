@@ -172,6 +172,51 @@ fn experimental_research_percent_applies_after_diffusion() {
 }
 
 #[test]
+fn game_pace_scales_production_gold_buys_and_the_swiss_hoard() {
+    let mut s = test_game(&[(Faction::Switzerland, 0), (Faction::Rome, 1)]);
+    let id = found(&mut s, P0, at(3, 3));
+    let items = [
+        ProductionItem::Unit { unit: UnitKind::Spearman },
+        ProductionItem::Building { building: BuildingKind::Granary },
+        ProductionItem::Unit { unit: UnitKind::Settler },
+    ];
+    let normal: Vec<i32> = items
+        .iter()
+        .map(|i| economy::production_cost(&s, P0, *i))
+        .collect();
+    assert_eq!(crate::goals::hoard_gold(s.setup.rule_experiments), 5_000);
+    for percent in [150u8, 200] {
+        s.setup.rule_experiments.production_cost_percent = Some(percent);
+        s.setup.rule_experiments.goal_scale_percent = Some(percent);
+        for (item, base) in items.iter().zip(&normal) {
+            let cost = economy::production_cost(&s, P0, *item);
+            let want = base * i32::from(percent) / 100;
+            assert!((cost - want).abs() <= 1, "{item:?} {percent}: {cost} vs {want}");
+            let breakdown = crate::research::cost_breakdown(&s, P0, *item);
+            assert_eq!(breakdown.total, cost, "{item:?} breakdown");
+        }
+        assert_eq!(
+            economy::city_production_cost(&s, &s.cities[&id], items[0]),
+            economy::production_cost(&s, P0, items[0])
+        );
+        assert_eq!(
+            crate::goals::spec_of(&s, P0).target,
+            5_000 * i32::from(percent) / 100
+        );
+    }
+}
+
+#[test]
+fn extra_city_gap_widens_every_faction() {
+    let mut rules = crate::experiments::RuleExperiments::default();
+    let india = rules.min_city_gap(Faction::India);
+    let rome = rules.min_city_gap(Faction::Rome);
+    rules.city_gap_extra = 1;
+    assert_eq!(rules.min_city_gap(Faction::India), india + 1);
+    assert_eq!(rules.min_city_gap(Faction::Rome), rome + 1);
+}
+
+#[test]
 fn growth_borders_idle_storage_and_views_use_the_table_thresholds() {
     let mut s = test_game(&[(Faction::Byzantium, 0), (Faction::India, 1)]);
     s.setup.turn_limit = None;

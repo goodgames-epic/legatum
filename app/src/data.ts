@@ -579,7 +579,11 @@ const CARD_SUMMARY: Partial<Record<Faction, Partial<Record<string, string>>>> = 
 /** Core `goals::spec`, exported with the rules: every number a goal counts toward comes from here. */
 const goalSpec = (faction: Faction) => RULES.factionGoals[faction];
 const goalVp = (faction: Faction): number => goalSpec(faction).vp;
-const goalTarget = (faction: Faction): number => goalSpec(faction).target;
+/** My version: the game pace scales the Swiss hoard (core `goals::hoard_gold`); the store sets this from the game in play. */
+let goalScalePercent = 100;
+export function setGoalScale(percent: number | undefined): void { goalScalePercent = percent ?? 100; }
+const goalTarget = (faction: Faction): number => faction === 'Switzerland'
+  ? Math.floor(goalSpec(faction).target * goalScalePercent / 100) : goalSpec(faction).target;
 const goalLive = (faction: Faction): boolean => goalSpec(faction).kind === 'Live';
 const goalHeld = (faction: Faction): boolean => goalSpec(faction).kind === 'Held';
 
@@ -1180,7 +1184,7 @@ export const greatWorkRules = (faction?: Faction) => {
 
 // City spacing and faction range, matching core/data.rs.
 /** India may settle at distance 3; other factions require distance 4. */
-export const minCityGap = (faction: Faction): number => RULES.cityGaps[faction];
+export const minCityGap = (faction: Faction, rules?: { city_gap_extra?: number }): number => RULES.cityGaps[faction] + (rules?.city_gap_extra ?? 0);
 /** Population is territory: a city works every tile it owns within this many hexes. */
 export const WORK_RADIUS = RULES.territory.workRadius;
 /** Bought tiles: 40 Gold plus 20 per tile the city gained since founding (grown or bought), times a ring surcharge. */

@@ -1750,7 +1750,10 @@ pub fn city_production_cost(state: &GameState, city: &City, item: ProductionItem
                     building: BuildingKind::UpgradeWalls,
                 })
             {
-                data::upgrade_walls_cost(city.walls_upgrades)
+                state
+                    .setup
+                    .rule_experiments
+                    .paced_production(data::upgrade_walls_cost(city.walls_upgrades))
             } else {
                 production_cost(state, city.owner, item)
             }
@@ -1937,8 +1940,31 @@ pub fn buy_quote(state: &GameState, city: &City, item: ProductionItem) -> Option
             state
                 .setup
                 .rule_experiments
-                .base_production_cost(player.faction, item)
+                .unpaced_production_cost(player.faction, item)
                 - adjusted
+        },
+    );
+    production.add(
+        "Game pace production price",
+        if item
+            == (ProductionItem::Building {
+                building: BuildingKind::UpgradeWalls,
+            })
+        {
+            state
+                .setup
+                .rule_experiments
+                .paced_production(data::upgrade_walls_cost(city.walls_upgrades))
+                - data::upgrade_walls_cost(city.walls_upgrades)
+        } else {
+            state
+                .setup
+                .rule_experiments
+                .base_production_cost(player.faction, item)
+                - state
+                    .setup
+                    .rule_experiments
+                    .unpaced_production_cost(player.faction, item)
         },
     );
     production.add(
