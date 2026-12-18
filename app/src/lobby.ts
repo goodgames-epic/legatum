@@ -51,15 +51,16 @@ export interface Lobby {
 }
 
 /** Game pace: how long each era lasts. Research, Production, the Swiss hoard and World Age prices all scale by the same percent; Standard sends none of them. */
-export type GamePace = 'Standard' | 'Epic' | 'Marathon';
-export const GAME_PACES: readonly GamePace[] = ['Standard', 'Epic', 'Marathon'];
+export type GamePace = 'Standard' | 'Epic' | 'Marathon' | 'Slowest';
+export const GAME_PACES: readonly GamePace[] = ['Standard', 'Epic', 'Marathon', 'Slowest'];
 /** Price in percent of Standard (the engine's `tech_cost_percent`, `production_cost_percent`, `goal_scale_percent` and `objective_scale`). */
-export const PACE_TECH_COST: Record<GamePace, number | null> = { Standard: null, Epic: 150, Marathon: 200 };
-export const PACE_SUB: Record<GamePace, string> = { Standard: 'Normal speed', Epic: 'Costs +50%', Marathon: 'Costs ×2' };
+export const PACE_TECH_COST: Record<GamePace, number | null> = { Standard: null, Epic: 150, Marathon: 200, Slowest: 300 };
+export const PACE_SUB: Record<GamePace, string> = { Standard: 'Normal speed', Epic: 'Costs +50%', Marathon: 'Costs ×2', Slowest: 'Costs ×3' };
 export const PACE_INFO: Record<GamePace, string> = {
   Standard: 'Research and Production cost the normal price.',
   Epic: 'Research, units, buildings and Gold goals cost 50% more, so each era lasts longer.',
-  Marathon: 'Research, units, buildings and Gold goals cost twice as much: the longest eras.',
+  Marathon: 'Research, units, buildings and Gold goals cost twice as much, so eras last much longer.',
+  Slowest: 'Research, units, buildings and Gold goals cost three times as much: the longest eras.',
 };
 /** My version: cities stand one tile further apart than the standard rules. */
 export const CITY_GAP_EXTRA = 1;

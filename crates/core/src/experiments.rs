@@ -364,11 +364,11 @@ pub struct RuleExperiments {
     pub mongols_commerce_gold: Option<u16>,
     /// Experimental research price as a percent of normal cost, after diffusion and city research.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tech_cost_percent: Option<u8>,
+    pub tech_cost_percent: Option<u16>,
     /// Game pace: Production price of units, buildings, wonders and improvements as a percent of
     /// the normal price (Gold purchases follow, since they are priced from Production).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub production_cost_percent: Option<u8>,
+    pub production_cost_percent: Option<u16>,
     /// Extra hexes added to every faction's minimum distance between cities.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub city_gap_extra: u8,
@@ -387,7 +387,7 @@ pub struct RuleExperiments {
     pub settler_step_extra: u8,
     /// Game pace: amount goals (the Swiss hoard) as a percent of the written amount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal_scale_percent: Option<u8>,
+    pub goal_scale_percent: Option<u16>,
     /// Every team starts having met every other: for fixtures that test treaties without
     /// exploring (a team's first contact is otherwise recorded as units and cities see each other).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -637,16 +637,16 @@ impl RuleExperiments {
                 match (name, value) {
                     ("start-settlers", 0..=8) => self.start_settlers = value as u8,
                     ("mongols-commerce-gold", 2..=8) => self.mongols_commerce_gold = Some(value),
-                    ("tech-cost-percent", 1..=255) => self.tech_cost_percent = Some(value as u8),
-                    ("production-cost-percent", 1..=255) => {
-                        self.production_cost_percent = Some(value as u8)
+                    ("tech-cost-percent", 1..=400) => self.tech_cost_percent = Some(value),
+                    ("production-cost-percent", 1..=400) => {
+                        self.production_cost_percent = Some(value)
                     }
                     ("city-gap-extra", 0..=5) => self.city_gap_extra = value as u8,
                     ("small-empire-percent", 1..=100) => self.small_empire_percent = Some(value as u8),
                     ("small-empire-cities", 1..=20) => self.small_empire_cities = value as u8,
                     ("city-upkeep-cap", 1..=50) => self.city_upkeep_cap = Some(value as u8),
                     ("settler-step-extra", 0..=200) => self.settler_step_extra = value as u8,
-                    ("goal-scale-percent", 1..=255) => self.goal_scale_percent = Some(value as u8),
+                    ("goal-scale-percent", 1..=400) => self.goal_scale_percent = Some(value),
                     ("decadence-slope", 0..=1000) => {
                         self.decadence_slope = (value != DEFAULT_DECADENCE_SLOPE).then_some(value)
                     }
@@ -812,7 +812,7 @@ mod tests {
         );
         for flag in [
             "tech-cost-percent=0",
-            "tech-cost-percent=256",
+            "tech-cost-percent=401",
             "start-settlers=9",
             "unknown",
         ] {

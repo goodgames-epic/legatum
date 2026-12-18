@@ -36,3 +36,9 @@ leans against upstream pillar 10 ("tall is not viable"); it is a personal varian
   of the 150%: 10 cities 75 Gold a turn, 15 cities 225, 20 cities 300 (`city_upkeep_cap = 10`).
 - **Dearer Settlers:** each further Settler costs 25 Production more than the standard 50-step
   (`settler_step_extra = 25`; scaled by the game pace like all Production).
+
+## Addendum 2: a third, slowest pace
+
+A turn-95 Epic save showed eras still arriving about as fast as Civ 6 Standard (Medieval Age at
+turn 92). A fourth pace, **Slowest**, costs everything three times as much (300%). The pace
+percents are now `u16` so they can exceed 255.

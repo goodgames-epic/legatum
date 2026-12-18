@@ -155,7 +155,7 @@ fn experimental_research_percent_applies_after_diffusion() {
             cost.total
         );
         // Game pace: Epic and Marathon raise the price above 100%.
-        for percent in [150u8, 200] {
+        for percent in [150u16, 200, 300] {
             s.setup.rule_experiments.tech_cost_percent = Some(percent);
             let cost = economy::tech_cost(&s, P0, tech);
             assert_eq!(
@@ -185,7 +185,7 @@ fn game_pace_scales_production_gold_buys_and_the_swiss_hoard() {
         .map(|i| economy::production_cost(&s, P0, *i))
         .collect();
     assert_eq!(crate::goals::hoard_gold(s.setup.rule_experiments), 5_000);
-    for percent in [150u8, 200] {
+    for percent in [150u16, 200, 300] {
         s.setup.rule_experiments.production_cost_percent = Some(percent);
         s.setup.rule_experiments.goal_scale_percent = Some(percent);
         for (item, base) in items.iter().zip(&normal) {

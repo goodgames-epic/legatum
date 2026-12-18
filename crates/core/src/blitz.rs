@@ -12,7 +12,7 @@ pub const TURN_LIMIT: u32 = 40;
 pub const START_SETTLERS: u8 = 3;
 /// Research costs this percent of the listed price: about two eras in 40 turns. A third of the
 /// price crossed three or four, and units went out of date before they reached a fight.
-pub const TECH_COST_PERCENT: u8 = 50;
+pub const TECH_COST_PERCENT: u16 = 50;
 
 /// Write the Blitz rules into `rules`. A value already set (a simulator experiment) is kept.
 pub fn rules(rules: &mut RuleExperiments) {

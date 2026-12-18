@@ -66,6 +66,7 @@ describe('game settings', () => {
     const paced = (p: number) => ({ ...mine, tech_cost_percent: p, production_cost_percent: p, goal_scale_percent: p, objective_scale: p });
     expect(buildSetup({ ...lobby, pace: 'Epic' }).rule_experiments).toEqual(paced(150));
     expect(buildSetup({ ...lobby, pace: 'Marathon' }).rule_experiments).toEqual(paced(200));
+    expect(buildSetup({ ...lobby, pace: 'Slowest' }).rule_experiments).toEqual(paced(300));
     const html = renderToStaticMarkup(createElement(Settings, { lobby, onChange: () => {} }));
     expect(html).toContain('aria-label="Game pace"');
     expect(renderToStaticMarkup(createElement(Settings, { lobby: newLobby('host', '42'), onChange: () => {} }))).not.toContain('aria-label="Game pace"');
