@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { newLobby, buildSetup, removeSlot, setBlitz, setMapSize } from '../lobby';
+import { newLobby, buildSetup, MY_RULES, removeSlot, setBlitz, setMapSize } from '../lobby';
 import { Settings } from './lobby/Settings';
 import { RULES } from '../data';
 import { Victory } from './LobbyScreen';
@@ -19,7 +19,7 @@ describe('game settings', () => {
     const plain = buildSetup(newLobby('solo', '42'));
     expect(plain.turn_limit).toBeNull();
     expect(plain).not.toHaveProperty('blitz');
-    expect(plain.rule_experiments).toEqual({ city_gap_extra: 1, city_upkeep_percent: 150 });
+    expect(plain.rule_experiments).toEqual(MY_RULES);
     const lobby = setBlitz(newLobby('solo', '42'), true);
     expect(lobby.mapSize).toBe('Small');
     const setup = buildSetup(lobby);
@@ -61,7 +61,7 @@ describe('game settings', () => {
   it('sends higher prices for the Epic and Marathon game pace, and wider, costlier cities always', () => {
     const lobby = newLobby('solo', '42');
     expect(lobby.pace ?? 'Standard').toBe('Standard');
-    const mine = { city_gap_extra: 1, city_upkeep_percent: 150 };
+    const mine = MY_RULES;
     expect(buildSetup(lobby).rule_experiments).toEqual(mine);
     const paced = (p: number) => ({ ...mine, tech_cost_percent: p, production_cost_percent: p, goal_scale_percent: p, objective_scale: p });
     expect(buildSetup({ ...lobby, pace: 'Epic' }).rule_experiments).toEqual(paced(150));

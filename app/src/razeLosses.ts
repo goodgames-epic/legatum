@@ -70,7 +70,9 @@ export function projectedPopulationForRaze(
           const hasMilitaryScience = view.research.known.includes('MilitaryScience');
           const settlerCost = (extra: number) => {
             const scale = Math.max(0, ownCities.length + liveSettlers + extra - 1);
-            const base = RULES.unitStats.Settler.cost + RULES.settlerCostStep * scale;
+            const rules = view.rule_experiments;
+            const paced = (n: number) => Math.floor(n * (rules?.production_cost_percent ?? 100) / 100);
+            const base = paced(RULES.unitStats.Settler.cost) + paced(RULES.settlerCostStep + (rules?.settler_step_extra ?? 0)) * scale;
             const full = faction === 'Sparta' ? Math.floor((base * 3 + 1) / 2) : base;
             const discounted = hasMilitaryScience ? Math.floor((full * 90) / 100) : full;
             return scale === 0 ? Math.floor((discounted * RULES.firstSettlerPercent) / 100) : discounted;

@@ -207,6 +207,31 @@ fn game_pace_scales_production_gold_buys_and_the_swiss_hoard() {
 }
 
 #[test]
+fn small_empires_work_harder_and_wide_ones_pay_more() {
+    let mut s = test_game(&[(Faction::Rome, 0), (Faction::India, 1)]);
+    let id = found(&mut s, P0, at(3, 3));
+    let plain = economy::city_yields(&s, &s.cities[&id]).total;
+    s.setup.rule_experiments.small_empire_percent = Some(10);
+    s.setup.rule_experiments.small_empire_cities = 5;
+    let small = economy::city_yields(&s, &s.cities[&id]);
+    assert_eq!(small.total.production, plain.production + plain.production.max(0) / 10);
+    assert_eq!(small.total.science, plain.science + plain.science.max(0) / 10);
+    s.setup.rule_experiments.small_empire_cities = 0;
+    assert_eq!(economy::city_yields(&s, &s.cities[&id]).total, plain);
+
+    let mut rules = crate::experiments::RuleExperiments::default();
+    assert_eq!(rules.city_upkeep(15), 15 * 5);
+    rules.city_upkeep_cap = Some(10);
+    rules.city_upkeep_percent = Some(150);
+    assert_eq!(rules.city_upkeep(15), 15 * 10 * 150 / 100);
+    assert_eq!(rules.city_upkeep(5), 0);
+
+    let step = rules.settler_cost_step();
+    rules.settler_step_extra = 25;
+    assert_eq!(rules.settler_cost_step(), step + 25);
+}
+
+#[test]
 fn extra_city_gap_widens_every_faction() {
     let mut rules = crate::experiments::RuleExperiments::default();
     let india = rules.min_city_gap(Faction::India);

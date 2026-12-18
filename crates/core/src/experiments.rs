@@ -372,6 +372,19 @@ pub struct RuleExperiments {
     /// Extra hexes added to every faction's minimum distance between cities.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub city_gap_extra: u8,
+    /// My version: Production and Science bonus, in percent, for an empire of at most
+    /// `small_empire_cities` cities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_empire_percent: Option<u8>,
+    /// The most cities an empire may own and keep the small-empire bonus.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub small_empire_cities: u8,
+    /// The most Gold one city's upkeep rate reaches (default `data::CITY_UPKEEP_RATE_CAP`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city_upkeep_cap: Option<u8>,
+    /// Extra Production each further Settler costs, on top of `data::SETTLER_COST_STEP`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub settler_step_extra: u8,
     /// Game pace: amount goals (the Swiss hoard) as a percent of the written amount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_scale_percent: Option<u8>,
@@ -538,6 +551,12 @@ impl RuleExperiments {
             + i32::from(self.city_gap_extra)
     }
 
+    /// The most Gold one city's upkeep rate reaches.
+    pub fn city_upkeep_rate_cap(self) -> i32 {
+        self.city_upkeep_cap
+            .map_or(crate::data::CITY_UPKEEP_RATE_CAP, i32::from)
+    }
+
     /// `cost` at the game pace's Production price.
     pub fn paced_production(self, cost: i32) -> i32 {
         self.production_cost_percent
@@ -623,6 +642,10 @@ impl RuleExperiments {
                         self.production_cost_percent = Some(value as u8)
                     }
                     ("city-gap-extra", 0..=5) => self.city_gap_extra = value as u8,
+                    ("small-empire-percent", 1..=100) => self.small_empire_percent = Some(value as u8),
+                    ("small-empire-cities", 1..=20) => self.small_empire_cities = value as u8,
+                    ("city-upkeep-cap", 1..=50) => self.city_upkeep_cap = Some(value as u8),
+                    ("settler-step-extra", 0..=200) => self.settler_step_extra = value as u8,
                     ("goal-scale-percent", 1..=255) => self.goal_scale_percent = Some(value as u8),
                     ("decadence-slope", 0..=1000) => {
                         self.decadence_slope = (value != DEFAULT_DECADENCE_SLOPE).then_some(value)
@@ -699,7 +722,9 @@ impl RuleExperiments {
 
     pub fn settler_cost_step(self) -> i32 {
         self.paced_production(
-            crate::data::SETTLER_COST_STEP + if self.settler_escalation { 100 } else { 0 },
+            crate::data::SETTLER_COST_STEP
+                + i32::from(self.settler_step_extra)
+                + if self.settler_escalation { 100 } else { 0 },
         )
     }
 
@@ -721,7 +746,7 @@ impl RuleExperiments {
             return 0;
         }
         let percent = i32::from(self.city_upkeep_percent.unwrap_or(100));
-        liable * (cities - free).clamp(0, crate::data::CITY_UPKEEP_RATE_CAP) * percent / 100
+        liable * (cities - free).clamp(0, self.city_upkeep_rate_cap()) * percent / 100
     }
 
     /// The cities free of city upkeep.

@@ -1814,6 +1814,13 @@ export interface RuleSwitches {
   city_gap_extra?: number;
   /** Game pace: the Swiss hoard in percent of the written amount. */
   goal_scale_percent?: number;
+  /** My version: Production and Science bonus in percent for an empire of at most `small_empire_cities` cities. */
+  small_empire_percent?: number;
+  small_empire_cities?: number;
+  /** The most Gold one city's upkeep rate reaches. */
+  city_upkeep_cap?: number;
+  /** Extra Production each further Settler costs. */
+  settler_step_extra?: number;
   /** City upkeep in percent of normal. */
   city_upkeep_percent?: number;
   /** World Age posted prices in percent of the written prices. */

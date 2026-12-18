@@ -3,7 +3,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { buildSetup, newLobby } from '../../lobby';
+import { buildSetup, MY_RULES, newLobby } from '../../lobby';
 import { configFromLobby } from '../../staging';
 import { Settings } from './Settings';
 
@@ -21,7 +21,7 @@ it('the lobby offers no rule experiment, and setups and room configs carry no sw
   expect(host.querySelector('[data-testid=rule-experiments]')).toBeNull();
   expect(host.textContent).not.toContain('World Ages (experiment)');
   // My version: every setup carries the wider city spacing and higher city upkeep.
-  expect(buildSetup(lobby).rule_experiments).toEqual({ city_gap_extra: 1, city_upkeep_percent: 150 });
+  expect(buildSetup(lobby).rule_experiments).toEqual(MY_RULES);
   expect('rule_experiments' in configFromLobby(newLobby('host', '42'))).toBe(false);
 });
 

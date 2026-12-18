@@ -65,6 +65,19 @@ export const PACE_INFO: Record<GamePace, string> = {
 export const CITY_GAP_EXTRA = 1;
 /** My version: city upkeep in percent of the standard rules, so a wide empire pays more. */
 export const CITY_UPKEEP_PERCENT = 150;
+/** My version: the most Gold one city's upkeep reaches (standard 5), so a huge empire pays much more. */
+export const CITY_UPKEEP_CAP = 10;
+/** My version: an empire of at most this many cities gets the small-empire bonus. */
+export const SMALL_EMPIRE_CITIES = 5;
+/** My version: the small-empire bonus to Production and Science, in percent. */
+export const SMALL_EMPIRE_PERCENT = 10;
+/** My version: each further Settler costs this much more Production than the standard step. */
+export const SETTLER_STEP_EXTRA = 25;
+/** The rules every game of my version carries. */
+export const MY_RULES = {
+  city_gap_extra: CITY_GAP_EXTRA, city_upkeep_percent: CITY_UPKEEP_PERCENT, city_upkeep_cap: CITY_UPKEEP_CAP,
+  small_empire_percent: SMALL_EMPIRE_PERCENT, small_empire_cities: SMALL_EMPIRE_CITIES, settler_step_extra: SETTLER_STEP_EXTRA,
+};
 export const LOBBY_PACE_KEY = 'legatum.lobby.pace';
 export function readPacePreference(): GamePace {
   const value = localGet(LOBBY_PACE_KEY);
@@ -478,7 +491,7 @@ export function buildSetup(l: Lobby, own: Owned = owned()): GameSetup {
     deals: true };
   // Blitz: the engine sets the turn limit and the rules itself, so the setup says only that (no game pace, none of this version's rules).
   if (l.blitz) { setup.blitz = true; return setup; }
-  setup.rule_experiments = { city_gap_extra: CITY_GAP_EXTRA, city_upkeep_percent: CITY_UPKEEP_PERCENT };
+  setup.rule_experiments = { ...MY_RULES };
   const pace = PACE_TECH_COST[l.pace ?? 'Standard'];
   if (pace !== null) {
     setup.rule_experiments = { ...setup.rule_experiments, tech_cost_percent: pace, production_cost_percent: pace,

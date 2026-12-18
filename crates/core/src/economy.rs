@@ -425,6 +425,26 @@ fn yields_for_item<const FULL: bool>(
     if owner.faction == Faction::Inca && state.setup.rule_experiments.inca_mita() {
         mita_city(state, city, &mut y);
     }
+    // My version: a small empire works harder (`RuleExperiments::small_empire_percent`).
+    let rules = state.setup.rule_experiments;
+    if let Some(percent) = rules.small_empire_percent
+        && state.cities_of(city.owner).count() <= usize::from(rules.small_empire_cities)
+    {
+        let percent = i32::from(percent);
+        let production = y.y.total.production.max(0) * percent / 100;
+        let science = y.y.total.science.max(0) * percent / 100;
+        if production > 0 || science > 0 {
+            y.add(
+                || {
+                    format!(
+                        "Small empire (up to {} cities): +{percent}%",
+                        rules.small_empire_cities
+                    )
+                },
+                Yields::new(0, production, 0, science),
+            );
+        }
+    }
     // A Gold or Science project turns part of the city's Production into Gold or Science; after the
     // Nile, so an Egyptian city converts the build progress its surplus Food makes.
     if let Some(ProductionItem::Project { project }) = item
@@ -1143,7 +1163,7 @@ pub fn city_upkeep_label(state: &GameState, p: PlayerId) -> String {
     format!(
         "City upkeep (free up to {} cities, max {} Gold/city)",
         city_upkeep_free(state, p),
-        crate::data::CITY_UPKEEP_RATE_CAP
+        state.setup.rule_experiments.city_upkeep_rate_cap()
     )
 }
 

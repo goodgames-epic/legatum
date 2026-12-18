@@ -26,3 +26,13 @@ Date: 2026-12-18 (fork owner's request; not an upstream decision)
 
 The fork owner plays slow solo games and prefers fewer, larger cities. Note this deliberately
 leans against upstream pillar 10 ("tall is not viable"); it is a personal variant only.
+
+## Addendum (same day): reward fewer cities, punish very many
+
+- **Small-empire bonus:** an empire of at most 5 cities gets +10% Production and Science in
+  every city (`small_empire_percent = 10`, `small_empire_cities = 5`; shown as a line in the
+  city's yields).
+- **Steeper upkeep:** the per-city upkeep rate keeps rising to 10 Gold (standard cap 5), on top
+  of the 150%: 10 cities 75 Gold a turn, 15 cities 225, 20 cities 300 (`city_upkeep_cap = 10`).
+- **Dearer Settlers:** each further Settler costs 25 Production more than the standard 50-step
+  (`settler_step_extra = 25`; scaled by the game pace like all Production).
