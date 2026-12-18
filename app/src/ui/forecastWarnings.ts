@@ -253,7 +253,7 @@ export function assaultSummary(a: CityAssaultForecast, cityName: string, garriso
  * plain name. When the capture happens this turn one melee line "takes the city" (a UI label: see `combat.md`). Attacks
  * that do nothing merge into one "Not needed" line, so the list stays two or three lines (#2114 review). Empty for a lone attack.
  */
-export function assaultShareLines(a: CityAssaultForecast, cityName: string, label: (share: AssaultShare) => string, name: (kind: UnitKind) => string, selected?: number): string[] {
+export function assaultShareLines(a: CityAssaultForecast, cityName: string, label: (share: AssaultShare) => string, name: (kind: UnitKind) => string, selected?: number, walls = 'Walls'): string[] {
   const shares = a.shares ?? [];
   if (shares.length < 2) return [];
   const behind = a.garrison ? 'the garrison' : 'the defenders';
@@ -269,7 +269,7 @@ export function assaultShareLines(a: CityAssaultForecast, cityName: string, labe
     if (x.intercepted) { lines.push(`${label(x)}: stopped by Air Defence`); continue; }
     if (!dealt(x) && x !== taker) { idle.push(x); continue; }
     const parts = [
-      x.walls > 0 ? `−${x.walls} Walls` : null,
+      x.walls > 0 ? `−${x.walls} ${walls}` : null,
       x.city_hp > 0 ? `−${x.city_hp} city health` : null,
       (x.defenders ?? 0) > 0 ? `−${x.defenders} health to ${behind}` : null,
       x === taker ? 'takes the city' : null,
@@ -303,9 +303,11 @@ export function compassFrom(to: Hex, from: Hex): string {
 /** The tech whose Siege reaches the next Walls level, keyed by the level bought Siege covers now. */
 const NEXT_SIEGE_TECH: Record<number, string> = { 1: 'Machinery', 2: 'Metallurgy' };
 
-export function wallsLine(f: BattleForecast, cityName: string, _unitLabel: string, siegeTier: number, dealt = 0): { text: string; tone: 'good' | 'plain' } | null {
+export function wallsLine(f: BattleForecast, cityName: string, _unitLabel: string, siegeTier: number, dealt = 0, walls = 'Walls'): { text: string; tone: 'good' | 'plain' } | null {
   const w = f.walls;
   if (!w) return null;
+  // `walls` is the owner's name for them ("Alpine Redoubt"); Walls are plural, a faction's single fort is not.
+  const plural = walls === 'Walls';
   const level = wallLevelLabel(w.tier);
   const damage = w.percent >= 100 ? 'full damage' : `${w.percent}% damage`;
   // Bought Siege still short of these Walls: name the tech that covers the next level.
@@ -314,14 +316,14 @@ export function wallsLine(f: BattleForecast, cityName: string, _unitLabel: strin
   // The Walls bar (breakable Walls): what this hit takes off it, and the chance it breaks them.
   // The before → after sits in the defender's Walls row; this line says only whether the hit breaks them.
   // Combat is exact (rules 103), so the hit either breaks them or not.
-  const bar = (w.max_hp ?? 0) > 0 && (w.break_chance ?? 0) >= 100 ? ' This hit breaks them.' : '';
+  const bar = (w.max_hp ?? 0) > 0 && (w.break_chance ?? 0) >= 100 ? ` This hit breaks ${plural ? 'them' : 'it'}.` : '';
   const siege = `${w.built_in ? 'built-in ' : ''}Siege`;
   if (w.covered > 0) return { text: w.percent >= 100
-    ? `Walls ${level}: ${siege} does full damage to ${cityName}'s Walls.${bar}`
-    : `Walls ${level}: ${siege} does full damage only up to level ${wallLevelLabel(w.covered)}, so ${damage} to ${cityName}'s Walls.${bar}${next}`, tone: w.percent >= 100 ? 'good' : 'plain' };
+    ? `${walls} ${level}: ${siege} does full damage to ${cityName}'s ${walls}.${bar}`
+    : `${walls} ${level}: ${siege} does full damage only up to level ${wallLevelLabel(w.covered)}, so ${damage} to ${cityName}'s ${walls}.${bar}${next}`, tone: w.percent >= 100 ? 'good' : 'plain' };
   const withSiege = w.percent > 0 && w.percent < 100 && dealt > 0 ? Math.round((dealt * 100) / w.percent) : 0;
   return {
-    text: `Walls ${level} take this hit at half damage${siegeTier > 0 && withSiege > 0 ? `: ${dealt} damage, or ${withSiege} with Siege` : ''}.${bar}`,
+    text: `${walls} ${level} ${plural ? 'take' : 'takes'} this hit at half damage${siegeTier > 0 && withSiege > 0 ? `: ${dealt} damage, or ${withSiege} with Siege` : ''}.${bar}`,
     tone: 'plain',
   };
 }

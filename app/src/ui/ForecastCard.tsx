@@ -47,7 +47,7 @@ function AssaultBlock({ m, view, unit, home }: { m: ReturnType<typeof forecastMo
   if (!t) return null;
   const faction = view.players.find((p) => p.id === view.me)?.faction;
   // Always shown: nothing in a hover card can be clicked (pointer-events: none), so the list is kept short instead (#2114 review).
-  const shares = assaultShareLines(m.assault!, m.city!.name, (x) => shareLabel(view, x, unit.id, m.city!.pos), (k) => itemName({ kind: 'Unit', unit: k }, faction), unit.id);
+  const shares = assaultShareLines(m.assault!, m.city!.name, (x) => shareLabel(view, x, unit.id, m.city!.pos), (k) => itemName({ kind: 'Unit', unit: k }, faction), unit.id, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === m.city!.owner)?.faction));
   return (
     <div className="forecast-assault" data-testid="forecast-assault" data-capture={m.assault!.capture_chance} data-attacks={m.assault!.attacks}>
       <div className="forecast-assault-title">{t.title}</div>
@@ -367,7 +367,7 @@ export function ForecastSummary({ forecast: f, ranged, view, unit, target, assau
       {m.rebelWarning && <div className="forecast-summary-shield" data-testid="forecast-last-city">{m.rebelWarning}</div>}
       {m.city && !m.assault && f.garrison && <div className="forecast-summary-shield">{garrisonHeadline(f, view, m.city.name, ranged, unitClass(unit.kind as UnitKind) === 'Air')}</div>}
       {/* The touch card has no room to spare: it names the walls only when Siege changes the fight; the numbers above already show the halving. */}
-      {m.city && !f.air_defence && f.walls && f.walls.covered > 0 && <div className="forecast-summary-shield" data-testid="forecast-walls">{wallsLine(f, m.city.name, m.unitLabel, siegeTier(view.research.known))!.text}</div>}
+      {m.city && !f.air_defence && f.walls && f.walls.covered > 0 && <div className="forecast-summary-shield" data-testid="forecast-walls">{wallsLine(f, m.city.name, m.unitLabel, siegeTier(view.research.known), 0, itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === m.city!.owner)?.faction))!.text}</div>}
       {m.counterText && <div className="forecast-summary-shield">{m.counterText}</div>}
       {spartaKill && <div className="forecast-summary-line" data-testid="forecast-sparta-kill-heal">A kill heals up to 100 health, shared by your melee units that hit the target.</div>}
     </div>
@@ -454,9 +454,9 @@ function Side({
           <div className="hp-lost" style={{ width: `${(walls.loss / walls.max) * 100}%` }} />
         </div>
         <div className="fside-hp" data-testid="forecast-defender-walls">
-          <span className="fside-hp-word">Walls</span> {walls.hp} → <b>{walls.hp - walls.loss}</b>
+          <span className="fside-hp-word">{itemName({ kind: 'Building', building: 'Walls' }, faction)}</span> {walls.hp} → <b>{walls.hp - walls.loss}</b>
         </div>
-        {walls.loss > 0 && <div className="fside-lost fside-delta">−{walls.loss} Walls</div>}
+        {walls.loss > 0 && <div className="fside-lost fside-delta">−{walls.loss} {itemName({ kind: 'Building', building: 'Walls' }, faction)}</div>}
       </>}
       <div className="hpbar">
         <div className="hp-after" style={{ width: `${(lost ? 0 : after / max) * 100}%` }} />

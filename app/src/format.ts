@@ -353,14 +353,17 @@ function battleWhere(ctx: ReportContext, hex: Hex): string {
 type Battle = Extract<Event, { type: 'Battle' }>;
 type Mine = (p: PlayerId) => boolean;
 
+/** A city owner's name for its Walls in report lines ("Alpine Redoubt"; #2183). */
+const wallsOf = (ctx: ReportContext, owner: PlayerId): string => itemName({ kind: 'Building', building: 'Walls' }, ctx.playerFaction?.(owner));
+
 /** A signed HP loss as written in a line ("−35 health"): bad when it is the viewer's, good when the viewer dealt it. */
 function hpLoss(amount: number, owner: PlayerId, other: PlayerId, mine: Mine): HpMark {
   return { text: `−${amount} health`, tone: mine(owner) ? 'bad' : mine(other) ? 'good' : 'neutral' };
 }
 
-/** A signed Walls loss as written in a line ("−10 Walls"): bad when it is the viewer's, good when the viewer dealt it. */
-function wallsLoss(amount: number, owner: PlayerId, other: PlayerId, mine: Mine): HpMark {
-  return { text: `−${amount} Walls`, tone: mine(owner) ? 'bad' : mine(other) ? 'good' : 'neutral' };
+/** A signed Walls loss as written in a line ("−10 Walls", "−10 Alpine Redoubt"): bad when it is the viewer's, good when the viewer dealt it. */
+function wallsLoss(amount: number, owner: PlayerId, other: PlayerId, mine: Mine, walls = 'Walls'): HpMark {
+  return { text: `−${amount} ${walls}`, tone: mine(owner) ? 'bad' : mine(other) ? 'good' : 'neutral' };
 }
 
 /**
@@ -470,7 +473,21 @@ export const CITY_STRIKE_RULE = 'Once a turn, before anyone moves, each walled c
 /** The rule behind a city's strength number, with the walls it has (one wording for the city panel and the Cities overview). */
 export function cityStrengthRule(city: Pick<CityView, 'walls'>, faction?: Faction, era = 0): string {
   const at = (design: number) => eraScaled(design, era);
-  return `City strength: ${at(10)} + ${at(2)} × population${city.walls ? (faction === 'Switzerland' ? ` + ${at(15)} Alpine Redoubt` : ` + ${at(10)} Walls`) : ''}, less damage. The city's strength, population bonus and Walls bonus depend on its owner's era. Hits land one at a time. The hit that empties the city's health carries on to the garrison with the part of its damage the city did not absorb. Later hits strike the garrison in full.`;
+  // The owner's own name for its Walls in every sentence ("+ 10 Castrum", "the Castrum bonus"; #2183).
+  const walls = itemName({ kind: 'Building', building: 'Walls' }, faction);
+  return `City strength: ${at(10)} + ${at(2)} × population${city.walls ? ` + ${at(wallsStrength(faction))} ${walls}` : ''}, less damage. The city's strength, population bonus and ${walls} bonus depend on its owner's era. Hits land one at a time. The hit that empties the city's health carries on to the garrison with the part of its damage the city did not absorb. Later hits strike the garrison in full.`;
+}
+/** The design-era strength a city's Walls add: Switzerland's Alpine Redoubt 15, every other Walls 10. */
+const wallsStrength = (faction?: Faction): number => (faction === 'Switzerland' ? 15 : 10);
+/**
+ * The phone city page's defence tip, board-game short (#2183): the Walls bar under its owner's name, where hits land,
+ * strength and healing. "Hits land on the Alpine Redoubt first. The city heals 20 health a turn, unless an enemy is next to it or
+ * hit it." The strength sum, the Walls level and the carry-over to the garrison are in the Guide.
+ */
+export function cityDefenceTip(city: CityView, faction?: Faction): string {
+  const walls = itemName({ kind: 'Building', building: 'Walls' }, faction);
+  const bar = (city.walls_max_hp ?? 0) > 0 ? `Hits land on the ${walls} first. ` : '';
+  return `${bar}The city heals ${CITY_HEAL} health a turn, unless an enemy is next to it or hit it.`;
 }
 
 export const CITY_HEAL_RULE = `A city regains ${CITY_HEAL} health at the end of each turn, unless it took damage that turn or an enemy military unit is next to it. Empty to full takes ${CITY_HP / CITY_HEAL} turns.`;
@@ -478,10 +495,12 @@ export const CITY_HEAL_RULE = `A city regains ${CITY_HEAL} health at the end of 
  * The Walls tip's rule and live repair status: at most two short sentences, so the tip with its level line stays
  * within three (plain-language review of #2103). How repair works lives in the Guide.
  */
-export function wallsBarRule(city?: CityView): string {
+export function wallsBarRule(city?: CityView, walls = 'Walls'): string {
   // A damaged city's live repair status replaces the rule, so the tip stays at two sentences
   // with the level line in front (#2103); the Guide and the Walls build card keep the rule.
-  return wallsRepairStatus(city) ?? 'Hits land on the Walls first.';
+  // It follows the level line, which names the bar ("Alpine Redoubt 100 of 120 (…). Hits land on it first."); `walls`
+  // is the owner's name for them, so the pronoun agrees.
+  return wallsRepairStatus(city) ?? `Hits land on ${walls === 'Walls' ? 'them' : 'it'} first.`;
 }
 function wallsRepairStatus(city?: CityView): string | null {
   const constantinople = Boolean(city?.constantinople_walls);
@@ -537,7 +556,7 @@ export function cityHealStatus(city: CityView): { blocked: boolean; text: string
  */
 export function cityFireStatus(view: PlayerView, city: CityView): { fires: boolean; text: string } {
   const faction = view.players.find((p) => p.id === city.owner)?.faction;
-  const wall = faction === 'Switzerland' ? 'Alpine Redoubt' : 'Walls';
+  const wall = itemName({ kind: 'Building', building: 'Walls' }, faction);
   // Core `data::never_walls`: a Mongol city never has Walls, so the status names the rule, not a fix.
   if (!city.walls) return { fires: false, text: faction === 'Mongols' ? "Can't fire: Mongols never build Walls" : `No ${wall}: can't fire` };
   if (!cityCanFire(city.walls, city.hp)) return { fires: false, text: "0 health: can't fire" };
@@ -639,6 +658,7 @@ function battleLine(e: Battle, ctx: ReportContext, mine: Mine): ReportLine {
   if (typeof e.attacker !== 'number') return cityShotLine(e, e.attacker.city, ctx, mine);
   if (e.defender.kind === 'Unit' && isFighter(e.defender.unit_kind)) return interceptionLine(e, ctx, mine);
   const d = e.defender;
+  const wallsWord = wallsOf(ctx, d.owner);
   const atk = e.air_strike && !ctx.unitKind(e.attacker)
     ? `${possessive(ctx, e.attacker_owner)} air strike`
     : unitLabel(ctx, e.attacker, e.attacker_owner);
@@ -663,7 +683,7 @@ function battleLine(e: Battle, ctx: ReportContext, mine: Mine): ReportLine {
   const s = cityAlloc?.strike ?? null;
   const totalOnly = cityAlloc !== null && (!cityAlloc.splitKnown || (s!.walls === 0 && s!.hp === 0));
   const wallsHit = !totalOnly && s !== null && s.walls > 0;
-  const toDefWalls = wallsHit ? wallsLoss(s!.walls, d.owner, e.attacker_owner, mine) : null;
+  const toDefWalls = wallsHit ? wallsLoss(s!.walls, d.owner, e.attacker_owner, mine, wallsWord) : null;
   const toDefHp = !totalOnly && !omitDefDebit && (s ? s.hp > 0 : true)
     ? hpLoss(s ? s.hp : shownDefDamage, d.owner, e.attacker_owner, mine)
     : null;
@@ -716,8 +736,8 @@ function battleLine(e: Battle, ctx: ReportContext, mine: Mine): ReportLine {
       const leftText = s!.wallsAfter === null
         ? 'no health lost'
         : s!.wallsAfter > 0
-          ? `${s!.wallsAfter} Walls left`
-          : `Walls breached, ${e.defender_hp_after} health left`;
+          ? `${s!.wallsAfter} ${wallsWord} left`
+          : `${wallsWord} breached, ${e.defender_hp_after} health left`;
       rangedOutcome = `${defLossText} (${leftText})`;
     } else if (wallsHit && s!.hp > 0) {
       rangedOutcome = `${defLossText} (${e.defender_hp_after} health left)`;
@@ -769,10 +789,10 @@ function battleLine(e: Battle, ctx: ReportContext, mine: Mine): ReportLine {
       left = s!.wallsAfter === null
         ? ' (no health lost)'
         : s!.wallsAfter > 0
-          ? ` (${s!.wallsAfter} Walls left)`
-          : ` (Walls breached, ${e.defender_hp_after} health left)`;
+          ? ` (${s!.wallsAfter} ${wallsWord} left)`
+          : ` (${wallsWord} breached, ${e.defender_hp_after} health left)`;
     } else if (!involved && wallsHit && s!.hp === 0 && s!.wallsAfter !== null && s!.wallsAfter > 0) {
-      left = ` (${e.attacker_hp_after} health vs ${s!.wallsAfter} Walls left)`;
+      left = ` (${e.attacker_hp_after} health vs ${s!.wallsAfter} ${wallsWord} left)`;
     } else {
       const mineLeft = mine(e.attacker_owner) ? e.attacker_hp_after : e.defender_hp_after;
       left = involved ? ` (${mineLeft} health left)` : ` (${e.attacker_hp_after} vs ${e.defender_hp_after} health left)`;
@@ -2171,8 +2191,10 @@ function siegeLines(events: Event[], ctx: ReportContext): ReportLine[] {
     const name = ctx.cityName(hit.city);
     const totalOnly = hit.splitKnown === false || ((hit.wallsLost ?? 0) === 0 && hit.lost === 0);
     const wallsHit = !totalOnly && (hit.wallsLost ?? 0) > 0;
+    // The bar under its owner's name ("Alpine Redoubt 100 → 25"), the verb agreeing (Walls are plural).
+    const walls = itemName({ kind: 'Building', building: 'Walls' }, hit.owner === undefined ? undefined : ctx.playerFaction?.(hit.owner));
     const wallsMark: HpMark | null = wallsHit
-      ? { text: hit.wallsBefore != null && hit.wallsAfter != null ? `Walls ${hit.wallsBefore} → ${hit.wallsAfter}` : `−${hit.wallsLost} Walls`, tone: 'bad' }
+      ? { text: hit.wallsBefore != null && hit.wallsAfter != null ? `${walls} ${hit.wallsBefore} → ${hit.wallsAfter}` : `−${hit.wallsLost} ${walls}`, tone: 'bad' }
       : null;
     const hpMark: HpMark | null = !totalOnly && (!wallsHit || hit.lost > 0)
       ? { text: `${hit.before} → ${hit.after} health`, tone: 'bad' }
@@ -2189,13 +2211,13 @@ function siegeLines(events: Event[], ctx: ReportContext): ReportLine[] {
       if (hit.splitKnown === false) return `${attacker} ${verb} it for ${s.damage} damage.`;
       const w = s.wallsDamage ?? 0;
       const h = s.hpDamage ?? 0;
-      if (w > 0 && h > 0) return `${attacker} ${verb} it for −${w} Walls and −${h} health.`;
-      if (w > 0) return `${attacker} ${verb} its Walls for −${w} Walls.`;
+      if (w > 0 && h > 0) return `${attacker} ${verb} it for −${w} ${walls} and −${h} health.`;
+      if (w > 0) return `${attacker} ${verb} its ${walls} for −${w}.`;
       if (h > 0) return `${attacker} ${verb} it for −${h} health.`;
       return `${attacker} ${verb} it for ${s.damage} damage (already at 0 health).`;
     };
     const ruleNote = wallsHit && hit.lost === 0
-      ? `Hits land on the Walls first; city health stayed at ${hit.after}.`
+      ? `Hits land on the ${walls} first; city health stayed at ${hit.after}.`
       : CITY_HEAL_RULE;
     return line('attack', `${name} was attacked: ${damageSummary} by ${force}${owners ? ` from ${owners}` : ''}${fell}`, {
       at: ctx.cityPos(hit.city), from: hit.from, ...(marks.length ? { hp: marks } : {}), icon: 'ui-siege', weight: 2, tone: 'bad',
@@ -2246,6 +2268,7 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
     if (e.type === 'Battle' && e.ranged && typeof e.attacker === 'number' && volleys.has(assaultKey(e.defender))) {
       const group = volleys.get(assaultKey(e.defender))!;
       const d = e.defender;
+      const wallsWord = wallsOf(ctx, d.owner);
       if (group[0] !== e) continue;
       const hpAfter = Math.min(...group.map((b) => b.defender_hp_after));
       const force = assaultForce(ctx, group);
@@ -2265,7 +2288,7 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
         : null;
       const cityWallsMarks: HpMark[] = cityAlloc && cityAlloc.splitKnown && cityAlloc.wallsLost > 0
         ? [
-            wallsLoss(cityAlloc.wallsLost, d.owner, e.attacker_owner, mine),
+            wallsLoss(cityAlloc.wallsLost, d.owner, e.attacker_owner, mine, wallsWord),
             ...(cityAlloc.hpLost > 0 ? [hpLoss(cityAlloc.hpLost, d.owner, e.attacker_owner, mine)] : []),
           ]
         : [];
@@ -2290,8 +2313,8 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
                 const leftText = cityAlloc!.wallsAfter === null
                   ? 'no health lost'
                   : cityAlloc!.wallsAfter > 0
-                    ? `${cityAlloc!.wallsAfter} Walls left`
-                    : `Walls breached, ${hpAfter} health left`;
+                    ? `${cityAlloc!.wallsAfter} ${wallsWord} left`
+                    : `${wallsWord} breached, ${hpAfter} health left`;
                 return `${lossText} (${leftText})`;
               }
               return `${lossText} (${hpAfter} health left)`;
@@ -2324,8 +2347,8 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
           const str = `strength ${formatBreakdown(b.attacker_strength)} vs ${formatBreakdown(b.defender_strength)}`;
           const st = cityAlloc?.splitKnown && cityAlloc.wallsLost > 0 ? cityAlloc.strikes[i] : null;
           if (st) {
-            if (st.walls > 0 && st.hp > 0) return `${atk}: −${st.walls} Walls and −${st.hp} health (${str}).`;
-            if (st.walls > 0) return `${atk}: −${st.walls} Walls (${str}).`;
+            if (st.walls > 0 && st.hp > 0) return `${atk}: −${st.walls} ${wallsWord} and −${st.hp} health (${str}).`;
+            if (st.walls > 0) return `${atk}: −${st.walls} ${wallsWord} (${str}).`;
             if (st.hp > 0) return `${atk}: −${st.hp} health (${str}).`;
             return `${atk}: ${b.damage_to_defender} damage, already at 0 health (${str}).`;
           }
@@ -2337,6 +2360,7 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
     if (e.type === 'Battle' && !e.ranged && !e.meeting && typeof e.attacker === 'number' && assaults.has(assaultKey(e.defender))) {
       const group = assaults.get(assaultKey(e.defender))!;
       const d = e.defender;
+      const wallsWord = wallsOf(ctx, d.owner);
       if (group[0] !== e || (d.kind === 'City' && captured.has(d.city))) continue;
       const hpAfter = Math.min(...group.map((b) => b.defender_hp_after));
       const force = assaultForce(ctx, group);
@@ -2354,8 +2378,8 @@ export function formatEvents(events: Event[], ctx: ReportContext): ReportLine[] 
           ? lastWallsAfter === null
             ? ' (no health lost)'
             : lastWallsAfter > 0
-              ? ` (${lastWallsAfter} Walls left)`
-              : ` (Walls breached, ${hpAfter} health left)`
+              ? ` (${lastWallsAfter} ${wallsWord} left)`
+              : ` (${wallsWord} breached, ${hpAfter} health left)`
           : ` (${hpAfter} health left)`;
       const text = d.kind === 'City'
         ? `${d.owner === ctx.me ? 'Your city ' : ''}${ctx.cityName(d.city)} ${hpAfter <= 0 ? 'fell to 0 health under' : 'held against'} a combined assault by ${force}; ${split}${cityLeft}`
