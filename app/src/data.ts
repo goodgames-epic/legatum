@@ -21,6 +21,13 @@ export const RULES = coreRules;
 
 /** The turn the game ends on: the configured limit, else the default (core `data::DEFAULT_TURN_LIMIT`, rules 62). */
 export const effectiveTurnLimit = (limit: number | null | undefined): number => limit ?? RULES.defaultTurnLimit;
+
+/** The turn limit joins the turn label only in the last turns of a long game; before that it lives in the tooltip
+ *  (user, 2026-11-15). A short game shows it throughout. */
+const FINAL_TURNS = 25;
+export function showsTurnLimit(turn: number, lastTurn: number): boolean {
+  return turn <= lastTurn && (lastTurn <= 2 * FINAL_TURNS || lastTurn - turn <= FINAL_TURNS);
+}
 type UnitNumbers = Pick<(typeof UNIT_STATS)[UnitKind], 'cost' | 'moves' | 'strength' | 'ranged' | 'range' | 'military' | 'requires' | 'upgradesTo'>;
 type BuildingNumbers = Pick<(typeof BUILDING_STATS)[BuildingKind], 'cost' | 'yields' | 'cityStrength' | 'requires' | 'warBuilding'>;
 const factionUnitStats = RULES.factionUnitStats as Record<Faction, Record<UnitKind, UnitNumbers>>;
