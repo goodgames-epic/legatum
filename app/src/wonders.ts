@@ -23,10 +23,13 @@ export function wonderReward(wonder: Wonder, noGold = false): { gold: number; sc
     ? { gold: 0, science: 50 } : { gold: 80, science: 0 };
 }
 
+/** The folder the game is served from ('./' in a build, so a site under /legatum/ works; '/' in dev and in Node). */
+const base = () => (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
+
 /** Public assets keep this URL usable by the app and Playwright's Node fixtures. Map draws 512 px; tiny UI thumbnails pass 128. */
 export function wonderArt(wonder: Wonder, style: 'a' | 'b', size: 128 | 512 = 512): string {
   const { slug } = WONDER_INFO[wonder];
-  return `/wonders/${slug}-${style}-${style === 'a' ? '512' : size}.png`;
+  return `${base()}wonders/${slug}-${style}-${style === 'a' ? '512' : size}.png`;
 }
 
 export const WONDER_PERCENT = 25;
