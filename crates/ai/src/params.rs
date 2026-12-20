@@ -517,6 +517,7 @@ decision_params! {
     india_office_goal_value: 800, 0, 1000, "Hard India: after turn 60, extra value for each missing Revenue Office while the held Imperial Diwan goal is pending; emergency defense still takes precedence (0: no goal preparation)";
     india_last_office_value: 0, 0, 2000, "Hard India: extra goal value divided among the last two missing Revenue Offices, so the final prerequisite can complete the Diwan chain (0: no final-office priority)";
     india_diwan_commit: 0, 0, 1, "Hard India: once every city has an Office, start the Imperial Diwan in a safe productive city, keeping emergency defense and the army minimum first (0: routine production scoring only)";
+    india_diwan_defer_turn: 0, 0, 200, "Hard India: defer Imperial Diwan goal routing and slow (>14t) Diwan builds until this turn so economy and Science mature first (0: legacy Turn 55/60)";
     india_emergency_defense: 1, 0, 1, "Hard India: allow a troop needed at a threatened city even when its upkeep leaves under ten turns of treasury runway (0: the former unconditional veto)";
     india_prewar_guard: 1, 0, 1, "Hard India: treat a city exposed to a rush-capable neighbour as a funding front before War, so its anticipatory defender is not vetoed by the ten-turn Gold runway (0: only active War and visible armies count)";
     india_early_office: 1, 0, 1, "Hard India: start a Revenue Office in a safe provincial city before the opening queue resumes (0: opening queue keeps precedence)";
@@ -1040,11 +1041,22 @@ const BUILTIN_HARD_FACTION_DECISIONS: &[(Faction, &str, i32)] = &[
     (Faction::Rome, "rome_barb_hunt_min_win", 60),
     (Faction::Rome, "rome_colonia_holdback", 1),
     (Faction::Rome, "rome_camp_cities", 1),
-    // Hard India (#1151): tight core, Currency/Diwan push, frontier Walls, econ/sci conversion.
+    // Hard India (#1151/#2276): tight core, deferred Currency/Diwan push, frontier Walls,
+    // modern Hard preservation/surplus-buy/peace-credibility/air/era/closeout & post-core conquest.
+    (Faction::India, "air_tech", 400),
+    (Faction::India, "campaign_contain_only", 0),
+    (Faction::India, "chain_press", 1),
+    (Faction::India, "conquest_min_cities", 3),
     (Faction::India, "currency_bias", 100),
+    (Faction::India, "era_entry_percent", 45),
+    (Faction::India, "feudalism_bias", 140),
     (Faction::India, "india_diwan_commit", 1),
+    (Faction::India, "india_diwan_defer_turn", 120),
     (Faction::India, "india_last_office_value", 1600),
+    (Faction::India, "industry_tech_bonus", 140),
     (Faction::India, "law_tech_bonus", 0),
+    (Faction::India, "open_followup", 1),
+    (Faction::India, "peace_credibility", 450),
     (Faction::India, "production_building_percent", 120),
     (Faction::India, "production_military_percent", 110),
     (Faction::India, "recover_hp", 45),
@@ -1057,6 +1069,9 @@ const BUILTIN_HARD_FACTION_DECISIONS: &[(Faction, &str, i32)] = &[
     (Faction::India, "settler_open_cities", 6),
     (Faction::India, "settler_travel_penalty", 8),
     (Faction::India, "storm_forecast", 2),
+    (Faction::India, "surplus_purchase_percent", 260),
+    (Faction::India, "unit_preservation", 135),
+    (Faction::India, "walled_prize", 1),
     (Faction::India, "walls_near_enemy_bonus", 150),
     (Faction::India, "war_siege", 180),
 ];
@@ -2867,7 +2882,7 @@ mod tests {
         assert_eq!(hd.settler_min_site_score, 40);
         assert_eq!(hd.settler_open_cities, 6);
         assert_eq!(hd.storm_forecast, 2);
-        assert_eq!(hd.campaign_contain_only, 1);
+        assert_eq!(hd.campaign_contain_only, 0);
 
         let params: AiParams = serde_json::from_str(
             r#"{"schema":1,"name":"india-override","faction_overrides":{"India":{"india_diwan_commit":0,"currency_bias":0}}}"#,

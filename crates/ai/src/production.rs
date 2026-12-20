@@ -5215,17 +5215,19 @@ impl Planner<'_> {
                             100 + k.economy * 2 + k.military + mita_bonus + early_cap
                         }
                         BuildingKind::Market => {
-                            let toll = if self.faction == Faction::Switzerland
-                                && !self.rule_on(legatum_core::experiments::FactionRule::SwissTolls)
-                            {
+                            let no_tolls = self.faction == Faction::Switzerland
+                                && !self
+                                    .rule_on(legatum_core::experiments::FactionRule::SwissTolls);
+                            let toll = if no_tolls {
                                 0
                             } else {
                                 self.decisions.toll_market_bonus
                             };
                             let goal = if self.faction == Faction::India
-                                && self.difficulty == legatum_core::AiDifficulty::Hard
+                                && self.difficulty == AiDifficulty::Hard
                                 && self.goal_pending()
-                                && self.view().turn >= 60
+                                && self.view().turn
+                                    >= self.decisions.india_diwan_defer_turn.max(60) as u32
                             {
                                 let missing = self
                                     .ctx
@@ -5246,22 +5248,26 @@ impl Planner<'_> {
                             } else {
                                 0
                             };
-                            let base = 80 + k.economy * 3;
-                            let base = if self.faction == Faction::Athens
+                            let mut base = 80 + k.economy * 3;
+                            if self.faction == Faction::Athens
                                 && self.difficulty == AiDifficulty::Hard
                                 && self.rule_on(
                                     legatum_core::experiments::FactionRule::AthensWeakMarkets,
-                                ) {
-                                base / 3
-                            } else {
-                                base
-                            };
+                                )
+                            {
+                                base /= 3;
+                            }
                             base + toll + self.swiss_market_priority() + goal
                         }
                         BuildingKind::Library => 80 + k.science * 4,
                         BuildingKind::YamRelayStation => self.hall_value(c, opt.turns),
                         BuildingKind::ImperialDiwan => {
-                            if self.faction == Faction::India && self.goal_pending() {
+                            let defer = self.difficulty == AiDifficulty::Hard
+                                && self.decisions.india_diwan_defer_turn > 0
+                                && opt.turns > 14
+                                && self.view().turn
+                                    < self.decisions.india_diwan_defer_turn as u32 + 30;
+                            if self.faction == Faction::India && self.goal_pending() && !defer {
                                 1200 + k.economy * 4
                             } else {
                                 0
@@ -8214,7 +8220,7 @@ mod india_office_tests {
             .city(1, ME, off(4, 4), 3)
             .city(2, ME, off(9, 4), 3)
             .build();
-        view.turn = 70;
+        view.turn = 120;
         view.players[0].faction_goal_done = false;
         let city = &view.cities[1];
         let tally = Tally {
