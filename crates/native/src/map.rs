@@ -4,8 +4,12 @@
 //! Every call comes from the app's main thread, the same thread as `legatum_engine_call` (the games live there).
 
 use crate::GAMES;
-use legatum_render::{Camera, MapRenderer, build};
+use legatum_render::terrain::TerrainArt;
+use legatum_render::{Camera, Chunks, MapRenderer, build_with};
 use std::ffi::{CString, c_char};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 pub struct NativeMap {
@@ -19,6 +23,11 @@ pub struct NativeMap {
     shown: Option<(u32, u32, u8, u64)>,
     triangles: u32,
     stats: FrameStats,
+    /// The web build's `terrain/` folder, once the app has said where it is: the map is then painted.
+    art_dir: Option<PathBuf>,
+    /// Device pixels per point, as the web's devicePixelRatio (line widths in the painting follow it).
+    dpr_hint: f64,
+    land: Land,
     /// The last readout `legatum_map_frame` handed out, kept alive until the next one.
     report: CString,
 }
@@ -71,7 +80,7 @@ impl NativeMap {
             color_space: Default::default(),
         };
         surface.configure(&device, &config);
-        let renderer = MapRenderer::new(&device, format);
+        let renderer = MapRenderer::new(&device, &queue, format);
         Some(NativeMap {
             surface,
             device,
@@ -85,6 +94,9 @@ impl NativeMap {
             shown: None,
             triangles: 0,
             stats: FrameStats::default(),
+            art_dir: None,
+            dpr_hint: 1.0,
+            land: Land::None,
             report: CString::default(),
         })
     }
@@ -103,6 +115,7 @@ impl NativeMap {
             return false;
         };
         self.shown = Some((owner, handle, player, u64::MAX));
+        self.land = Land::None;
         self.refresh(true)
     }
 
@@ -120,7 +133,22 @@ impl NativeMap {
             Poll::Same => return true,
             Poll::Changed(change, view) => (change, *view),
         };
-        let mesh = build(&view);
+        let painted = matches!(self.land, Land::Ready(_));
+        match &mut self.land {
+            Land::Ready(chunks) => chunks.update(&view),
+            Land::Building(_) => {}
+            Land::None => {
+                if let Some(dir) = self.art_dir.clone() {
+                    let (view, dpr) = (view.clone(), self.dpr_hint);
+                    // Loading the paintings and the first relief take seconds: never on the drawing thread.
+                    self.land = Land::Building(std::thread::spawn(move || {
+                        let art = Arc::new(TerrainArt::load(&dir).ok()?);
+                        Some(Chunks::new(&view, art, dpr, true))
+                    }));
+                }
+            }
+        }
+        let mesh = build_with(&view, painted);
         self.triangles = (mesh.indices.len() / 3) as u32;
         self.renderer.set_mesh(&self.device, &mesh);
         self.shown = Some((owner, handle, player, change));
@@ -154,8 +182,30 @@ impl NativeMap {
     /// the game is gone, or the screen had no image to draw into.
     fn render(&mut self) -> u32 {
         let t = Instant::now();
+        if let Land::Building(job) = &self.land
+            && job.is_finished()
+        {
+            let Land::Building(job) = std::mem::replace(&mut self.land, Land::None) else {
+                unreachable!()
+            };
+            if let Ok(Some(chunks)) = job.join() {
+                self.land = Land::Ready(Box::new(chunks));
+                // Rebuild the mesh without the flat land.
+                if let Some(shown) = &mut self.shown {
+                    shown.3 = u64::MAX;
+                }
+            }
+        }
         if !self.refresh(false) {
             return 0;
+        }
+        let (w, h) = (self.config.width as f32, self.config.height as f32);
+        match &mut self.land {
+            Land::Ready(chunks) => {
+                let shown = chunks.visible(&self.camera, w, h);
+                self.renderer.set_chunks(&self.device, &self.queue, &shown);
+            }
+            _ => self.renderer.set_chunks(&self.device, &self.queue, &[]),
         }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)
@@ -172,6 +222,29 @@ impl NativeMap {
             .draw(&self.device, &self.queue, &view, w, h, &self.camera);
         self.queue.present(frame);
         t.elapsed().as_micros().clamp(1, u32::MAX as u128) as u32
+    }
+}
+
+/// The painted land: not asked for (no art folder yet), being set up off the drawing thread, or ready.
+enum Land {
+    None,
+    Building(JoinHandle<Option<Chunks>>),
+    Ready(Box<Chunks>),
+}
+
+impl NativeMap {
+    /// Paint the map with the web build's art in `dir` (its `terrain/` folder). False if it holds no terrain library.
+    fn set_art(&mut self, dir: PathBuf, dpr: f64) -> bool {
+        if !dir.join("library").is_dir() {
+            return false;
+        }
+        self.art_dir = Some(dir);
+        self.dpr_hint = dpr;
+        self.land = Land::None;
+        if let Some(shown) = &mut self.shown {
+            shown.3 = u64::MAX;
+        }
+        true
     }
 }
 
@@ -369,6 +442,30 @@ pub extern "C" fn legatum_map_frame(map: *mut NativeMap, now: f64) -> *const c_c
     })
 }
 
+/// Paint the map with the art in `terrain_dir` (the web build's `terrain/` folder, a UTF-8 path), at `dpr` device
+/// pixels per point. 1 if the folder holds the art (it loads off the drawing thread), else 0 (the map stays in flat
+/// colours).
+///
+/// # Safety
+/// `terrain_dir` must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn legatum_map_set_art(
+    map: *mut NativeMap,
+    terrain_dir: *const c_char,
+    dpr: f64,
+) -> i32 {
+    if terrain_dir.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller passes a NUL-terminated string.
+    let dir = unsafe { std::ffi::CStr::from_ptr(terrain_dir) };
+    let Ok(dir) = dir.to_str() else {
+        return 0;
+    };
+    let dir = PathBuf::from(dir);
+    with_map(map, |m| m.set_art(dir, dpr) as i32)
+}
+
 /// 1 while the map is showing a game, 0 once there is none to show (never shown, or the game was closed).
 #[unsafe(no_mangle)]
 pub extern "C" fn legatum_map_showing(map: *mut NativeMap) -> i32 {
@@ -436,6 +533,10 @@ mod tests {
         assert_eq!(legatum_map_render(map), 0);
         assert!(legatum_map_frame(map, 1.0).is_null());
         assert_eq!(legatum_map_showing(map), 0);
+        assert_eq!(
+            unsafe { legatum_map_set_art(map, c"terrain".as_ptr(), 2.0) },
+            0
+        );
         unsafe { legatum_map_free(map) };
     }
 

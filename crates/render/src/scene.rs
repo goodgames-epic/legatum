@@ -12,14 +12,26 @@ use legatum_core::view::PlayerView;
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub pos: [f32; 2],
+    /// Flat colour (sRGB bytes, straight alpha).
     pub color: [u8; 4],
+    /// Texture coordinates, for a painted chunk.
+    pub uv: [f32; 2],
+    /// [kind, 0, 0, 0]; kinds are [`FLAT`], [`CHUNK`].
+    pub style: [u8; 4],
 }
+
+/// A plain colour.
+pub const FLAT: u8 = 0;
+/// A painted land chunk, drawn by the renderer from its own texture.
+pub const CHUNK: u8 = 2;
 
 /// Indexed triangles in world pixels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// The style new shapes get (see [`Vertex::style`]).
+    pub style: [u8; 4],
 }
 
 impl Mesh {
@@ -30,8 +42,13 @@ impl Mesh {
     /// A filled convex polygon (a fan from its first point).
     pub fn polygon(&mut self, pts: &[[f32; 2]], color: Rgba) {
         let b = self.base();
-        self.vertices
-            .extend(pts.iter().map(|&pos| Vertex { pos, color }));
+        let style = self.style;
+        self.vertices.extend(pts.iter().map(|&pos| Vertex {
+            pos,
+            color,
+            uv: [0.0; 2],
+            style,
+        }));
         for i in 1..pts.len().saturating_sub(1) as u32 {
             self.indices.extend([b, b + i, b + i + 1]);
         }
@@ -76,14 +93,16 @@ impl Mesh {
         for i in 0..sides {
             let a = i as f32 * std::f32::consts::TAU / sides as f32;
             let (s, co) = a.sin_cos();
-            self.vertices.push(Vertex {
-                pos: [c[0] + r0 * co, c[1] + r0 * s],
-                color,
-            });
-            self.vertices.push(Vertex {
-                pos: [c[0] + r1 * co, c[1] + r1 * s],
-                color,
-            });
+            let style = self.style;
+            for r in [r0, r1] {
+                let pos = [c[0] + r * co, c[1] + r * s];
+                self.vertices.push(Vertex {
+                    pos,
+                    color,
+                    uv: [0.0; 2],
+                    style,
+                });
+            }
         }
         for i in 0..sides {
             let j = (i + 1) % sides;
@@ -133,8 +152,15 @@ impl Owners {
     }
 }
 
-/// Everything drawn for one view, in paint order.
+/// Everything drawn for one view, in paint order, in flat colours.
 pub fn build(view: &PlayerView) -> Mesh {
+    build_with(view, false)
+}
+
+/// What is drawn for one view, in paint order. With `painted`, the land is painted separately (the chunks of
+/// [`crate::chunks`], rivers, woods, towns and borders included) and this is only what stands on it: the city
+/// markers and units. Without, the whole map in flat colours.
+pub fn build_with(view: &PlayerView, painted: bool) -> Mesh {
     let mut m = Mesh::default();
     let owners = Owners::of(view);
     let (w, h) = (view.width, view.height);
@@ -146,7 +172,7 @@ pub fn build(view: &PlayerView) -> Mesh {
     let fill = HEX_SIZE + 0.5;
 
     // Terrain: unexplored parchment, remembered terrain faded, seen terrain in full colour.
-    for r in 0..h {
+    for r in (0..h).filter(|_| !painted) {
         for c in 0..w {
             let t = tile(c, r).expect("in bounds");
             let color = match (t.explored, t.terrain) {
@@ -161,7 +187,7 @@ pub fn build(view: &PlayerView) -> Mesh {
     }
 
     // Rivers along hex edges.
-    for r in 0..h {
+    for r in (0..h).filter(|_| !painted) {
         for c in 0..w {
             let t = tile(c, r).expect("in bounds");
             if t.river == 0 || !t.explored {
@@ -187,7 +213,7 @@ pub fn build(view: &PlayerView) -> Mesh {
     }
 
     // Borders: a band inside each owned tile along edges where the owner changes.
-    for r in 0..h {
+    for r in (0..h).filter(|_| !painted) {
         for c in 0..w {
             let t = tile(c, r).expect("in bounds");
             let Some(owner) = t.owner.filter(|_| t.explored) else {

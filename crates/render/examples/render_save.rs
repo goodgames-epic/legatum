@@ -1,12 +1,15 @@
 //! Render a saved game's map to a PNG, as one player sees it.
 //!
 //! cargo run -p legatum-render --release --example render_save -- SAVE OUT.png [--player N] [--size WxH] [--observer]
+//!     [--art app/public/terrain] [--zoom Z]
 //!
 //! SAVE is a `.legatum` file (the game's save wrapper), gzipped or not, or a bare state JSON.
 
 use legatum_core::view::PlayerView;
-use legatum_render::{Camera, Headless, build};
+use legatum_render::terrain::TerrainArt;
+use legatum_render::{Camera, Chunks, Headless, build_with};
 use std::io::Read;
+use std::sync::Arc;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,7 +26,7 @@ fn main() {
     });
     let view = load_view(save, player, args.iter().any(|a| a == "--observer"));
     let t = std::time::Instant::now();
-    let mesh = build(&view);
+    let mesh = build_with(&view, flag("--art").is_some());
     eprintln!(
         "{}x{} map, {} triangles, built in {:?}",
         view.width,
@@ -33,7 +36,29 @@ fn main() {
     );
     let mut gpu = Headless::new().expect("no GPU adapter (on Linux, install mesa-vulkan-drivers)");
     eprintln!("adapter: {}", gpu.adapter_name);
-    let cam = Camera::fit(view.width, view.height, w as f32, h as f32);
+    let mut chunks = flag("--art").map(|dir| {
+        let t = std::time::Instant::now();
+        let land = Arc::new(TerrainArt::load(std::path::Path::new(&dir)).expect("land art"));
+        let chunks = Chunks::new(&view, land, 1.0, false);
+        eprintln!("land painter ready in {:?}", t.elapsed());
+        chunks
+    });
+    let mut cam = Camera::fit(view.width, view.height, w as f32, h as f32);
+    if let Some(z) = flag("--zoom") {
+        let mine = view
+            .cities
+            .iter()
+            .find(|c| c.owner == view.me)
+            .map(|c| c.pos.to_offset());
+        let (c, r) = mine.unwrap_or((view.width / 2, view.height / 2));
+        cam = Camera::on_tile(c, r, z.parse().expect("zoom"));
+    }
+    if let Some(chunks) = &mut chunks {
+        let t = std::time::Instant::now();
+        let shown = chunks.visible(&cam, w as f32, h as f32);
+        eprintln!("{} chunks painted in {:?}", shown.len(), t.elapsed());
+        gpu.set_chunks(&shown);
+    }
     let rgba = gpu.render(&mesh, &cam, w, h);
     write_png(out, w, h, &rgba);
 }

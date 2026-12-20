@@ -4,13 +4,19 @@
 //! engine: nothing drawn feeds back into the game.
 
 pub mod camera;
+pub mod chunks;
+pub mod forest;
 pub mod geom;
 pub mod gpu;
 pub mod headless;
+pub mod noise;
 pub mod palette;
+pub mod relief;
 pub mod scene;
+pub mod terrain;
 
 pub use camera::Camera;
+pub use chunks::Chunks;
 pub use gpu::MapRenderer;
 pub use headless::Headless;
-pub use scene::{Mesh, Vertex, build};
+pub use scene::{Mesh, Vertex, build, build_with};

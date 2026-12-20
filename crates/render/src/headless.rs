@@ -33,13 +33,18 @@ impl Headless {
             ..Default::default()
         }))
         .ok()?;
-        let renderer = MapRenderer::new(&device, FORMAT);
+        let renderer = MapRenderer::new(&device, &queue, FORMAT);
         Some(Headless {
             device,
             queue,
             adapter_name,
             renderer,
         })
+    }
+
+    /// Show these painted land chunks under the mesh (see [`MapRenderer::set_chunks`]).
+    pub fn set_chunks(&mut self, chunks: &[crate::chunks::Painted]) {
+        self.renderer.set_chunks(&self.device, &self.queue, chunks);
     }
 
     /// Render `mesh` at `w` x `h` and read it back as tightly packed RGBA rows.
