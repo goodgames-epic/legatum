@@ -385,6 +385,11 @@ pub struct RuleExperiments {
     /// Extra Production each further Settler costs, on top of `data::SETTLER_COST_STEP`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub settler_step_extra: u8,
+    /// My version: barbarian presence in percent (default 100): the camp target rises by this
+    /// share, and new camps, camp reinforcements and the wait between raids come that much
+    /// sooner. Camp placement rules (distance from cities, units and camps) are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barbarian_percent: Option<u16>,
     /// Game pace: amount goals (the Swiss hoard) as a percent of the written amount.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal_scale_percent: Option<u16>,
@@ -563,6 +568,22 @@ impl RuleExperiments {
             .map_or(cost, |percent| cost * i32::from(percent) / 100)
     }
 
+    /// Barbarian presence in percent (100 = the standard rules).
+    pub fn barbarian_percent(self) -> u32 {
+        self.barbarian_percent.map_or(100, u32::from).max(1)
+    }
+
+    /// `count` camps scaled by the barbarian presence (rounded down).
+    pub fn barbarian_count(self, count: usize) -> usize {
+        count * self.barbarian_percent() as usize / 100
+    }
+
+    /// A barbarian wait of `turns` turns, shortened by the barbarian presence (rounded, at least 1).
+    pub fn barbarian_wait(self, turns: u32) -> u32 {
+        let pct = self.barbarian_percent();
+        ((turns * 100 + pct / 2) / pct).max(1)
+    }
+
     /// `amount` at the game pace's goal scale.
     pub fn paced_goal(self, amount: i32) -> i32 {
         self.goal_scale_percent
@@ -642,11 +663,16 @@ impl RuleExperiments {
                         self.production_cost_percent = Some(value)
                     }
                     ("city-gap-extra", 0..=5) => self.city_gap_extra = value as u8,
-                    ("small-empire-percent", 1..=100) => self.small_empire_percent = Some(value as u8),
+                    ("small-empire-percent", 1..=100) => {
+                        self.small_empire_percent = Some(value as u8)
+                    }
                     ("small-empire-cities", 1..=20) => self.small_empire_cities = value as u8,
                     ("city-upkeep-cap", 1..=50) => self.city_upkeep_cap = Some(value as u8),
                     ("settler-step-extra", 0..=200) => self.settler_step_extra = value as u8,
                     ("goal-scale-percent", 1..=400) => self.goal_scale_percent = Some(value),
+                    ("barbarian-percent", 50..=300) => {
+                        self.barbarian_percent = (value != 100).then_some(value)
+                    }
                     ("decadence-slope", 0..=1000) => {
                         self.decadence_slope = (value != DEFAULT_DECADENCE_SLOPE).then_some(value)
                     }

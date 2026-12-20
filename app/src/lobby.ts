@@ -74,10 +74,13 @@ export const SMALL_EMPIRE_CITIES = 5;
 export const SMALL_EMPIRE_PERCENT = 10;
 /** My version: each further Settler costs this much more Production than the standard step. */
 export const SETTLER_STEP_EXTRA = 25;
+/** My version: barbarian presence in percent (standard 100): 50% more camps, and new camps, camp reinforcements and raids come a third sooner. */
+export const BARBARIAN_PERCENT = 150;
 /** The rules every game of my version carries. */
 export const MY_RULES = {
   city_gap_extra: CITY_GAP_EXTRA, city_upkeep_percent: CITY_UPKEEP_PERCENT, city_upkeep_cap: CITY_UPKEEP_CAP,
   small_empire_percent: SMALL_EMPIRE_PERCENT, small_empire_cities: SMALL_EMPIRE_CITIES, settler_step_extra: SETTLER_STEP_EXTRA,
+  barbarian_percent: BARBARIAN_PERCENT,
 };
 export const LOBBY_PACE_KEY = 'legatum.lobby.pace';
 export function readPacePreference(): GamePace {

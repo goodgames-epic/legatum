@@ -308,7 +308,7 @@ pub fn unit_kinds(state: &GameState) -> (UnitKind, UnitKind) {
 }
 
 /// Camps the map supports: one per `LAND_TILES_PER_CAMP` passable land tiles, at most one per
-/// two empires, at least one.
+/// two empires, at least one; both scaled by `RuleExperiments::barbarian_percent`.
 pub fn camp_target(state: &GameState) -> usize {
     let land = state
         .map
@@ -316,8 +316,10 @@ pub fn camp_target(state: &GameState) -> usize {
         .iter()
         .filter(|t| t.terrain.move_cost().is_some())
         .count();
-    (land / LAND_TILES_PER_CAMP)
-        .min(state.players.len().div_ceil(2))
+    let rules = state.setup.rule_experiments;
+    rules
+        .barbarian_count(land / LAND_TILES_PER_CAMP)
+        .min(rules.barbarian_count(state.players.len().div_ceil(2)))
         .max(1)
 }
 
@@ -1116,7 +1118,11 @@ fn raise_rite_camp(state: &mut GameState, p: PlayerId, pos: Hex, events: &mut Ve
         scout_report: None,
         raid: None,
         next_raid_turn: 0,
-        next_spawn_turn: state.turn + CAMP_SPAWN_INTERVAL,
+        next_spawn_turn: state.turn
+            + state
+                .setup
+                .rule_experiments
+                .barbarian_wait(CAMP_SPAWN_INTERVAL),
         rite: Some(p),
         plunder: 0,
     });
@@ -1219,7 +1225,7 @@ fn end_raid(state: &mut GameState, unit: UnitId, at: Hex) {
         .filter(|c| c.raid.is_some())
     {
         camp.raid = None;
-        camp.next_raid_turn = turn + RAID_COOLDOWN;
+        camp.next_raid_turn = turn + state.setup.rule_experiments.barbarian_wait(RAID_COOLDOWN);
     }
 }
 
@@ -1525,7 +1531,9 @@ fn spawn_camps(state: &mut GameState, barb: &mut BarbarianState, events: &mut Ve
         return;
     }
     let first_wave = barb.last_camp_turn == 0;
-    let wave_due = first_wave || state.turn >= barb.last_camp_turn + CAMP_INTERVAL;
+    let wave_due = first_wave
+        || state.turn
+            >= barb.last_camp_turn + state.setup.rule_experiments.barbarian_wait(CAMP_INTERVAL);
     let target = camp_target(state);
     let want = if first_wave {
         target.div_ceil(3)
@@ -1612,7 +1620,11 @@ fn spawn_camp_at(
         scout_report: None,
         raid: None,
         next_raid_turn: 0,
-        next_spawn_turn: state.turn + CAMP_SPAWN_INTERVAL,
+        next_spawn_turn: state.turn
+            + state
+                .setup
+                .rule_experiments
+                .barbarian_wait(CAMP_SPAWN_INTERVAL),
         rite: None,
         plunder: 0,
     });
@@ -1765,7 +1777,8 @@ fn muster(state: &mut GameState, barb: &mut BarbarianState) {
         if let Some(raid) = &mut camp.raid {
             if !state.cities.contains_key(&raid.city) || state.turn >= raid.until_turn {
                 camp.raid = None;
-                camp.next_raid_turn = state.turn + RAID_COOLDOWN;
+                camp.next_raid_turn =
+                    state.turn + state.setup.rule_experiments.barbarian_wait(RAID_COOLDOWN);
             } else if raid.to_spawn > 0 {
                 if state.turn >= raid.next_spawn_turn && camp.raiders.len() < MAX_RAIDERS {
                     let kind = if raid.to_spawn == 2 { ranged } else { melee };
@@ -1777,7 +1790,8 @@ fn muster(state: &mut GameState, barb: &mut BarbarianState) {
                 }
             } else if camp.raiders.is_empty() {
                 camp.raid = None;
-                camp.next_raid_turn = state.turn + RAID_COOLDOWN;
+                camp.next_raid_turn =
+                    state.turn + state.setup.rule_experiments.barbarian_wait(RAID_COOLDOWN);
             }
         }
         // Plunder buys more raiders, up to `MAX_ARMY`: melee, with one ranged unit in the army.
@@ -1797,7 +1811,11 @@ fn muster(state: &mut GameState, barb: &mut BarbarianState) {
         if state.turn < camp.next_spawn_turn {
             continue;
         }
-        camp.next_spawn_turn = state.turn + CAMP_SPAWN_INTERVAL;
+        camp.next_spawn_turn = state.turn
+            + state
+                .setup
+                .rule_experiments
+                .barbarian_wait(CAMP_SPAWN_INTERVAL);
         if camp.guard.is_none() {
             if can_place(state, camp.pos, true) {
                 camp.guard = Some(spawn(state, melee, camp.pos));

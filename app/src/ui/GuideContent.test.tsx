@@ -252,7 +252,7 @@ it('explains India’s closer city spacing and nearby-city yield bonus in the fa
   expect(guide).toContain('Cities can be founded 3 tiles apart, closer than anyone else.');
   expect(guide).toContain('A city gains 5% Food and Production for every other Indian city within 5 tiles.');
   expect(plainGuide).toContain('Corruption cuts all four yields by 10% per tile beyond 4 from the capital.');
-  expect(cityGuide).toContain('New cities must be at least four tiles from every existing city, allies’ cities included. India can found them three tiles apart.');
+  expect(cityGuide).toContain('New cities must be at least five tiles from every existing city, allies’ cities included. India can found them four tiles apart.');
 });
 
 it('explains Breach continuing eligibility after breaking Walls, capital/wonder exclusions, and Peace/rebuild resets', () => {

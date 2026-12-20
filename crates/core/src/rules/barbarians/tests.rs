@@ -1968,3 +1968,48 @@ fn rome_frontier_spawns_two_on_opening_wave_and_refreshes_when_cap_full() {
         .count();
     assert_eq!(near_after, 1);
 }
+
+/// My version: `barbarian_percent` raises the camp target and shortens the barbarian waits, while
+/// new camps still keep every placement distance.
+#[test]
+fn barbarian_percent_brings_more_and_quicker_camps_that_keep_their_distance() {
+    let mut setup = GameSetup::all_ai(9);
+    let base = crate::new_game(&setup);
+    setup.rule_experiments.barbarian_percent = Some(150);
+    let mut s = crate::new_game(&setup);
+    let rules = s.setup.rule_experiments;
+    assert_eq!(rules.barbarian_wait(CAMP_INTERVAL), 8);
+    assert_eq!(rules.barbarian_wait(RAID_COOLDOWN), 20);
+    assert_eq!(rules.barbarian_wait(CAMP_SPAWN_INTERVAL), 13);
+    assert_eq!(base.setup.rule_experiments.barbarian_wait(CAMP_INTERVAL), CAMP_INTERVAL);
+    // Eight empires: the standard target is capped at four camps; this one at six.
+    assert_eq!(camp_target(&base), 4);
+    assert_eq!(camp_target(&s), 6);
+
+    let mut waves = Vec::new();
+    while s.turn <= FIRST_CAMP_TURN + 8 {
+        let turn = s.turn;
+        let (next, events) = run(&s, &no_orders());
+        let spawned: Vec<Hex> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::BarbarianCampSpawned { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        for at in &spawned {
+            for c in next.cities.values() {
+                assert!(c.pos.distance(*at) >= CAMP_MIN_CITY_DISTANCE);
+            }
+            for camp in &next.barbarians.as_ref().unwrap().camps {
+                assert!(camp.pos == *at || camp.pos.distance(*at) >= CAMP_MIN_CAMP_DISTANCE);
+            }
+        }
+        if !spawned.is_empty() {
+            waves.push((turn, spawned.len()));
+        }
+        s = next;
+    }
+    // A third of six at once, then the next camp eight turns later (standard: twelve).
+    assert_eq!(waves, vec![(FIRST_CAMP_TURN, 2), (FIRST_CAMP_TURN + 8, 1)]);
+}

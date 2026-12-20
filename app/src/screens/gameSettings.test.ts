@@ -63,6 +63,7 @@ describe('game settings', () => {
     const lobby = newLobby('solo', '42');
     expect(lobby.pace ?? 'Standard').toBe('Standard');
     const mine = MY_RULES;
+    expect(mine).toMatchObject({ barbarian_percent: 150 });
     expect(buildSetup(lobby).rule_experiments).toEqual(mine);
     const paced = (p: number) => ({ ...mine, tech_cost_percent: p, production_cost_percent: p, goal_scale_percent: p, objective_scale: p });
     expect(buildSetup({ ...lobby, pace: 'Epic' }).rule_experiments).toEqual(paced(150));

@@ -42,3 +42,21 @@ leans against upstream pillar 10 ("tall is not viable"); it is a personal varian
 A turn-95 Epic save showed eras still arriving about as fast as Civ 6 Standard (Medieval Age at
 turn 92). A fourth pace, **Slowest**, costs everything three times as much (300%). The pace
 percents are now `u16` so they can exceed 255.
+
+## Addendum 3 (2026-12-20): barbarians a bit more present
+
+The fork owner found barbarians too rare. A new optional rule `barbarian_percent` (default 100 =
+upstream behaviour) is set to **150** in every game of my version (`MY_RULES`):
+
+- **Camp target ×1.5:** one camp per 80 land tiles instead of 120, and at most three camps per
+  four empires instead of one per two (eight empires: 6 camps instead of 4). The first wave is
+  still a third of the target.
+- **New camps sooner:** one more camp every 8 turns instead of 12 while below the target.
+- **Camp reinforcements sooner:** a camp replaces its guard or scout, or adds a roamer, every
+  13 turns instead of 20.
+- **Raids more often:** after a raid ends, a camp waits 20 turns instead of 30 before its scout
+  can report again.
+
+Unchanged: camps still appear only from turn 10, in fog, at least 6 tiles from every city and
+other camp and 3 from every unit; raid size, raider limits, unit strength and the Celts'
+exemption are as upstream. Barbarian waits are not scaled by the game pace.

@@ -1821,6 +1821,8 @@ export interface RuleSwitches {
   city_upkeep_cap?: number;
   /** Extra Production each further Settler costs. */
   settler_step_extra?: number;
+  /** Barbarian presence in percent of normal (more camps, quicker camps and raids). */
+  barbarian_percent?: number;
   /** City upkeep in percent of normal. */
   city_upkeep_percent?: number;
   /** World Age posted prices in percent of the written prices. */
