@@ -781,7 +781,14 @@ fn score_arena(
                 d_capitals_pts += 250;
             }
         } else if was_mine && !now_mine {
-            let base = if is_target { 750 } else { 650 } + 100 * i64::from(c.population);
+            let mongol_unwalled = start.player(me).faction == legatum_core::Faction::Mongols
+                && !legatum_core::data::has_building(
+                    &c.buildings,
+                    legatum_core::BuildingKind::Walls,
+                );
+            let base = if is_target { 750 } else { 650 }
+                + 100 * i64::from(c.population)
+                + if mongol_unwalled { 250 } else { 0 };
             total -= base + early_turns * 60;
             d_own_cities -= 1;
             d_own_pop -= c.population;
@@ -804,13 +811,22 @@ fn score_arena(
                     total += hp_delta / 2 + walls_delta;
                 }
                 TheaterKind::Defend => {
-                    total -= hp_delta * 2 + walls_delta;
+                    let mongol_unwalled = start.player(me).faction
+                        == legatum_core::Faction::Mongols
+                        && !legatum_core::data::has_building(
+                            &c.buildings,
+                            legatum_core::BuildingKind::Walls,
+                        );
+                    let hp_mult = if mongol_unwalled { 3 } else { 2 };
+                    let min_hp = if mongol_unwalled { 25 } else { 40 };
+                    let gar_bonus = if mongol_unwalled { 120 } else { 40 };
+                    total -= hp_delta * hp_mult + walls_delta;
                     if end
                         .units
                         .values()
-                        .any(|u| u.owner == me && u.pos == c.pos && u.hp >= 40)
+                        .any(|u| u.owner == me && u.pos == c.pos && u.hp >= min_hp)
                     {
-                        total += 40;
+                        total += gar_bonus;
                     }
                 }
                 TheaterKind::Field => {}
@@ -1192,18 +1208,29 @@ fn unit_portfolio(
         }
 
         let center_arena = arena.to_arena(theater.center).unwrap_or(u.pos);
+        let my_faction = arena.state.players[u.owner.0 as usize].faction;
         let terrain_def = |h: Hex| -> i32 {
-            arena
-                .state
-                .map
-                .get(h)
-                .map_or(0, |t| t.terrain.defense_bonus())
+            arena.state.map.get(h).map_or(0, |t| {
+                legatum_core::data::terrain_defense_rules(
+                    arena.state.setup.rule_experiments.faction_rules_off,
+                    my_faction,
+                    t.terrain,
+                )
+            })
         };
 
         // Garrison swap: if defending and our city is empty & reachable, offer moving into it.
+        // Unwalled Mongol cities need even wounded units (hp >= 25) to prevent instant capture.
+        let garrison_min_hp = if my_faction == legatum_core::Faction::Mongols
+            && own_city.is_some_and(|oc| !oc.walls)
+        {
+            25
+        } else {
+            50
+        };
         if let Some(oc) = own_city
             && u.pos != oc.pos
-            && u.hp >= 50
+            && u.hp >= garrison_min_hp
             && dist_cost.contains_key(&oc.pos)
         {
             push_unique(Order::MoveUnit { unit, to: oc.pos });
