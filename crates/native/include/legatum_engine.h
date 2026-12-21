@@ -1,5 +1,8 @@
 // Legatum's engine as native code (crates/native). One call takes a JSON request and returns a JSON answer that the
-// caller must hand back to legatum_engine_free. Call from one thread only (the app calls it on the main thread).
+// caller must hand back to legatum_engine_free. Games live on the thread that made them (thread-local storage), so
+// every call that touches a game (legatum_engine_*, legatum_map_*, legatum_client_*) must come from that one thread:
+// the web view's bridge calls on the main thread, the native game screens on their own engine thread
+// (mobile/ios/App/LegatumEngine/Sources/LegatumEngine/EngineThread.swift).
 #ifndef LEGATUM_ENGINE_H
 #define LEGATUM_ENGINE_H
 
@@ -13,7 +16,7 @@ void legatum_engine_release(uint32_t owner);
 void legatum_engine_free(char *answer);
 
 // The map drawn natively by the Rust renderer (crates/render) into a CAMetalLayer, from a game the engine holds.
-// Same thread as the engine calls. Sizes and points are in pixels.
+// Same thread as the engine calls that made the game it shows. Sizes and points are in pixels.
 typedef struct LegatumMap LegatumMap;
 // NULL if the GPU cannot start. `metal_layer` must outlive the map.
 LegatumMap *legatum_map_new(void *metal_layer, uint32_t width, uint32_t height);
@@ -21,6 +24,10 @@ void legatum_map_resize(LegatumMap *map, uint32_t width, uint32_t height);
 // Show the game web view `owner` is playing, as its human player sees it. 1 if there is one, else 0.
 int32_t legatum_map_show(LegatumMap *map, uint32_t owner);
 void legatum_map_pan(LegatumMap *map, float dx, float dy);
+// The tile under pixel (x, y), in axial coordinates. 1 if it is on the shown map (*q, *r set), else 0.
+int32_t legatum_map_pick(LegatumMap *map, float x, float y, int32_t *q, int32_t *r);
+// Centre the map on the tile at axial (q, r): eased over a moment if animate, else at once.
+void legatum_map_focus(LegatumMap *map, int32_t q, int32_t r, int32_t animate);
 void legatum_map_zoom(LegatumMap *map, float factor, float x, float y);
 // Draw one frame; returns the CPU time it took in microseconds (at least 1), or 0 if no frame was submitted.
 uint32_t legatum_map_render(LegatumMap *map);
@@ -36,7 +43,8 @@ void legatum_map_free(LegatumMap *map);
 
 // The native game screens' session (crates/native/src/session.rs): one local game plus the player's
 // selection, previews and this turn's orders. Same thread as the engine calls. Its game is shown by
-// legatum_map_show(map, LEGATUM_CLIENT_OWNER).
+// legatum_map_show(map, LEGATUM_CLIENT_OWNER), with the session's selection, reach, route and pending orders
+// drawn over it; the map follows them by itself after each legatum_client_call.
 #define LEGATUM_CLIENT_OWNER 0xFFFFFFFFu
 typedef struct LegatumClient LegatumClient;
 // Start a game from GameSetup JSON (the first human seat plays). NULL on failure, with the reason in
