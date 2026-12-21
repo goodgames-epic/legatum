@@ -6,9 +6,8 @@ Date: 2026-12-20 (`crates/render/src/terrain/overlay/`, tests in `crates/render/
 - **Chromium's `drawImage` shrinks from mip levels at the default `imageSmoothingQuality = 'low'` too**, not only at
   `'high'`. Plain bilinear sampling of the wonder and improvement art left noisy block diffs of 3 to 6; drawing every
   overlay through the mip-level `Sprite` path brought them under 2.
-- **The web places improvements, landmark spots and names against town and banner covers.** Banners are not ported,
-  so both sides of the golden test (the harness page and the native port) use town covers only. Once banners are
-  ported, add their covers back in both places at once.
+- **The web places improvements, landmark spots and names against town and banner covers.** Both sides of the
+  golden test now use both (`20-native-live-refresh.md`); until the banners were ported they used town covers only.
 - **The visible towns beside an improvement are stamped again over the improvements even when no improvement disc
   is in the chunk**, because the web stamps by the improvement tiles in reach, not by what it drew. Gating the stamp on
   drawn discs left towns missing their restamp.
@@ -27,6 +26,5 @@ Date: 2026-12-20 (`crates/render/src/terrain/overlay/`, tests in `crates/render/
   before the first paint. Otherwise the first paint silently skips them.
 - **Labels cross chunk edges**: the kept-clear pass runs over every name in the same order in each chunk, so a name
   split across two chunks is placed the same way in both. Only names that touch the chunk are drawn.
-- **The Rust CI jobs do not run `npm ci`**, so the `@fontsource` faces are missing there and the map is unlettered.
-  The faint names alone stay inside the general golden bound, so `tests/overlays.rs` holds blocks to 2.5 only when the
-  fonts are installed, and says so on stderr when they are not. Installed apps get the faces from `app-dist.sh`.
+- **The Rust CI jobs do not run `npm ci`**, so the faces now live in `app/public/terrain/fonts` (see
+  `21-native-fonts-in-checkout.md`).

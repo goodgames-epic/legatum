@@ -6,9 +6,8 @@
 //! camera, laid over flat grey. The native layers are painted on a clear chunk and laid over the same grey.
 //! `OVERLAY_DUMP=<dir>` writes the native layers there (`native_<level>_<cx>_<cy>.rgba`, straight alpha).
 //!
-//! The names are lettered only when the app's fonts are installed (`npm ci` in `app/`, which the Rust CI jobs do
-//! not run). Without them the faint names stay inside the general bound, so when the fonts are there the test also
-//! holds every block within 2.5 (the names off, the chunks they cross read 3 to 4).
+//! The fonts the names and banners are lettered in live in `app/public/terrain/fonts`, so the checkout always has
+//! them; without them the names would vanish and built wonders, which step aside for the banners, would move.
 
 mod common;
 
@@ -46,11 +45,11 @@ fn blocks_over_grey(pm: &[u8]) -> Vec<f64> {
 fn overlays_match_the_web_map() {
     let text = include_str!("fixtures/overlay-web-blocks.txt");
     let dump = std::env::var("OVERLAY_DUMP").ok();
-    let lettered = common::art().overlay.fonts.is_some();
-    if !lettered {
-        eprintln!("the app's fonts are not installed (npm ci in app/): names not checked");
-    }
-    let bound = if lettered { 2.5 } else { 8.0 };
+    assert!(
+        common::art().overlay.fonts.is_some(),
+        "app/public/terrain/fonts is missing a face"
+    );
+    let bound = 2.5;
     let mut failures = Vec::new();
     for line in text.lines().filter(|l| !l.is_empty()) {
         let parts: Vec<&str> = line.split(' ').collect();
@@ -89,4 +88,47 @@ fn overlays_match_the_web_map() {
         failures.is_empty(),
         "static layers drifted from the web map: {failures:?}"
     );
+}
+
+/// An installed app's art folder paints exactly what the checkout paints: `APP_TERRAIN=<app>/terrain cargo test
+/// --release --test overlays -- --ignored`, where `<app>` is `app/dist` after `tools/release/app-dist.sh` (or
+/// `app/public` with that script's copies laid into it). The app has no `src/assets`, so every file the native map
+/// paints must reach the app under its own name.
+#[test]
+#[ignore]
+fn an_app_bundle_paints_as_the_checkout_does() {
+    let dir = std::env::var("APP_TERRAIN").expect("APP_TERRAIN=<app>/terrain");
+    let art = std::sync::Arc::new(
+        legatum_render::terrain::TerrainArt::load(std::path::Path::new(&dir)).expect("app art"),
+    );
+    assert_eq!(
+        art.overlay.fonts.is_some(),
+        common::art().overlay.fonts.is_some(),
+        "the app has the faces the checkout has"
+    );
+    let v = serde_json::from_str(&common::overlay_json()).unwrap();
+    let app = TerrainPainter::new(&v, art, 1.0);
+    let text = include_str!("fixtures/overlay-web-blocks.txt");
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let p: Vec<i64> = line
+            .split(' ')
+            .skip(1)
+            .take(3)
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let (lv, cx, cy) = (p[0] as usize, p[1] as i32, p[2] as i32);
+        let ours = app.paint_chunk(lv, cx, cy);
+        let checkout = painter().paint_chunk(lv, cx, cy);
+        let differ = ours
+            .data()
+            .iter()
+            .zip(checkout.data())
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!("{lv}:{cx}:{cy}: {differ} bytes differ");
+        assert_eq!(
+            differ, 0,
+            "chunk {lv}:{cx}:{cy} paints differently from the app's art"
+        );
+    }
 }
