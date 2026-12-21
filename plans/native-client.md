@@ -92,8 +92,9 @@ Pull requests, each shipped and tested on its own:
    turn. The iPhone workflow's path filters gain `crates/render/**`, `crates/client/**` and `crates/wasm/**` (a
    governance path: maintainer merge, in its own commit). As built: every engine and map call runs on one engine
    thread with its own run loop, which also drives the map's display link, not on the main thread (the games are
-   thread-local, so a serial dispatch queue would not do); the title's factions and quick-start setup come from
-   the engine (`factions`, `solo_setup`); the snapshot gained the route risk in words and a few lines about the
+   thread-local, so a serial dispatch queue would not do); the title's factions come from
+   the engine (`factions`; the one-player quick start `solo_setup` was replaced on 2026-12-21 by the New game page's
+   `lobby_call`, Phase 2b); the snapshot gained the route risk in words and a few lines about the
    turn that ended; the test screen keeps its own map view controller.
 5. City and research pickers and the decision flow ("Next" / "End turn anyway"), with inline refusals. As built:
    the turn button names the first decision left in the web's words ("Choose production" with the city, "Choose
@@ -116,7 +117,7 @@ Pull requests, each shipped and tested on its own:
    title, this turn's orders included; the classic screens post each autosave to the app's `legatumAutosave`
    handler (`app/src/platform/appSaves.ts`), kept on a queue of its own. Continue, the title's primary when
    there is a save, opens the newest game's newest turn that loads, under its own campaign id, and says so when
-   that is an older turn than it named; with a save, the people list waits behind New game; a game with other
+   that is an older turn than it named; New game opens the setup page; a game with other
    human players is not continued here ("This game has other players"); a failed Continue gives the primary to
    New game with one plain line; a turn that could not be saved says so once per game. Native to classic
    (the classic title seeing a game played natively) is left for when the classic screens are retired or a player
@@ -130,10 +131,23 @@ Pull requests, each shipped and tested on its own:
    (`crates/native/tests/client_turn_loop.rs`): End turn about 7 ms early (40 turns) and about 33 ms at turn 141 with
    the AI planned ahead (120 to 140 ms without); the AI's plan still running 0 to about 100 ms after the player's
    orders at turn 141; a save (each autosave) about 14 ms and 1 MB there (runs vary by a few ms; two runs on
-   2026-12-21). The phone's figures go here once measured.
+   2026-12-21). On the maintainer's iPhone with Lockdown on (TestFlight build of #2335, 2026-12-21): End turn
+   0.02 s at turn 4, 0.01 s of it the engine; the maintainer: "Performance is massively better. Not just on
+   lockdown mode but in general. This is clearly the right path." A late-game figure is still to come.
 
 Exit: on TestFlight with Lockdown on and the switch on, start a game, move, attack, found, build, research and end
 turns with no web view; Continue picks up a game last played in the classic screens.
+
+### Phase 2b. Every screen native, then the default
+
+Order (maintainer's priority is the phone): the rest of game setup (map size, AI level, empires, teams); the city
+screen with its breakdowns and tile buying, and the turn report; diplomacy and the victory race; game moments (Age
+cards, score checks, wonders, losses); How to Play, the advisor and Settings; Load an earlier turn and Save to file;
+online games. Each ships to TestFlight on its own. As built: New game (`NativeSetup.swift`) with your
+people, Standard or Blitz, opponents (count, people, teams), AI level, map size and seed, on the web's lobby rules
+ported to Rust (`crates/client/src/lobby.rs`, `lobby_call`; parity: `app/src/lobby.wasm.test.ts`, 400 random runs
+of 30 changes); the title is Continue, New game and Classic screens. Exit: the new screens become the default, the app no longer
+loads the web view, and the test switch and the Turn times diagnostic go.
 
 ## Phase 3. Web and desktop use the Rust map
 
