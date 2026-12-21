@@ -95,7 +95,18 @@ Pull requests, each shipped and tested on its own:
    thread-local, so a serial dispatch queue would not do); the title's factions and quick-start setup come from
    the engine (`factions`, `solo_setup`); the snapshot gained the route risk in words and a few lines about the
    turn that ended; the test screen keeps its own map view controller.
-5. City and research pickers and the decision flow ("Next" / "End turn anyway"), with inline refusals.
+5. City and research pickers and the decision flow ("Next" / "End turn anyway"), with inline refusals. As built:
+   the turn button names the first decision left in the web's words ("Choose production" with the city, "Choose
+   research", "2 units need orders") and goes to it, with End turn anyway beside it (armed by a first tap, as the
+   spec says, disarming after 4 s unless a later tap re-armed it, and on a new turn or when no decision is left; the session
+   chooses where the button goes (`next_decision`: with a waiting unit in hand it sweeps on, so it reaches every
+   waiting unit); when the unit it names is the only one left and already in hand, the button re-centres the map
+   on it); the picker takes the tray's place and the turn row's (the rows and their refusals come from
+   `crates/client/src/pickers.rs`, less the rows it cannot build that already stand somewhere or that this people never builds, with the
+   current choice marked and its turns beside "Building now"), a refused choice is said under its title and the picker stays open, and a map tap
+   while it is open only puts it away; the city tray opens it, the research line on the top bar opens research,
+   and a city's picker glides the map to the city. Turn counts follow the plan's choice, not the turn's start.
+   Picker items go back to the session as the JSON it sent.
 6. Saves and Continue: native rolling autosaves, and the web-to-native autosave mirror.
 7. Turn transitions under 1 s on the maintainer's phone, measured and recorded; then 2a is done.
 

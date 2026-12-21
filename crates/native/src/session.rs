@@ -77,6 +77,8 @@ pub enum Request {
     Deselect,
     /// Select the next unit waiting for orders (after the selected one).
     NextUnit,
+    /// The turn button while decisions are left: go to the first of them (the web's Next).
+    NextDecision,
     /// Queue the previewed move or attack (the Move or Attack button).
     Confirm,
     /// The selected unit founds a city where it stands.
@@ -269,9 +271,13 @@ pub enum PickerSnapshot {
     Production {
         city: CityId,
         rows: Vec<PickerRow<ProductionItem>>,
+        /// The row the city builds now (the plan's head), if it is listed.
+        current: Option<usize>,
     },
     Research {
         rows: Vec<PickerRow<TechId>>,
+        /// The row researched now (the plan's head), if it is listed.
+        current: Option<usize>,
     },
 }
 
@@ -452,7 +458,13 @@ impl ClientSession {
         self.notice = None;
         match request {
             Request::Snapshot => {}
-            Request::Tap { hex } => self.tap(hex)?,
+            // A tap on the map while a picker covers the tray only puts the picker away: no order is
+            // ever given with its forecast hidden.
+            Request::Tap { hex } => {
+                if self.picker.take().is_none() {
+                    self.tap(hex)?;
+                }
+            }
             Request::SelectUnit { unit } => {
                 if self.own_unit(unit).is_some() {
                     self.select(Some(Selection::Unit(unit)));
@@ -474,6 +486,7 @@ impl ClientSession {
             }
             Request::Deselect => self.select(None),
             Request::NextUnit => self.next_unit(),
+            Request::NextDecision => self.next_decision(),
             Request::Confirm => self.confirm()?,
             Request::Found => self.unit_command(|u| Order::FoundCity { unit: u })?,
             Request::Skip => self.unit_command(|u| Order::SkipUnit { unit: u })?,
@@ -494,11 +507,15 @@ impl ClientSession {
                     .any(|c| c.id == city && c.owner == self.view.me)
                 {
                     self.picker = Some(Picker::Production(city));
+                    self.tap = None;
                 } else {
                     self.notice = Some("That city is not yours.".into());
                 }
             }
-            Request::OpenResearch => self.picker = Some(Picker::Research),
+            Request::OpenResearch => {
+                self.picker = Some(Picker::Research);
+                self.tap = None;
+            }
             Request::ClosePicker => self.picker = None,
             Request::Build { city, item } => {
                 self.edit_plan(|plan, view| plan.build(view, city, item))?;
@@ -709,6 +726,38 @@ impl ClientSession {
             None => self.plan = next,
         }
         Ok(())
+    }
+
+    /// The first decision left, as the web's Next: a city's build or the research opens its
+    /// picker; for units, the first waiting one unless a waiting unit is already in hand, then the
+    /// sweep goes on from it (so Next reaches every waiting unit, not two in turn). With the only
+    /// waiting unit in hand nothing changes; the screens re-centre on it.
+    fn next_decision(&mut self) {
+        let decisions = pending_decisions(&self.view, &self.plan.orders);
+        let Some(first) = decisions.first() else {
+            return;
+        };
+        match first {
+            Decision::City { id, .. } => {
+                self.picker = Some(Picker::Production(*id));
+                self.tap = None;
+            }
+            Decision::Research { .. } => {
+                self.picker = Some(Picker::Research);
+                self.tap = None;
+            }
+            Decision::Unit { id, .. } => {
+                let waiting = |u: UnitId| {
+                    decisions
+                        .iter()
+                        .any(|d| matches!(d, Decision::Unit { id, .. } if *id == u))
+                };
+                match self.selected_unit().map(|u| u.id).filter(|u| waiting(*u)) {
+                    Some(_) => self.next_unit(),
+                    None => self.select(Some(Selection::Unit(*id))),
+                }
+            }
+        }
     }
 
     fn next_unit(&mut self) {
@@ -926,7 +975,11 @@ impl ClientSession {
                                 item,
                             })
                             .collect(),
-                        turns_to_complete: c.detail.as_ref().and_then(|d| d.turns_to_complete),
+                        turns_to_complete: self
+                            .plan
+                            .production_queue(view, c.id)
+                            .first()
+                            .and_then(|head| head_turns(c, *head)),
                     })
             }
             None => None,
@@ -961,13 +1014,34 @@ impl ClientSession {
         });
         let decisions = pending_decisions(view, orders);
         let picker = self.picker.map(|p| match p {
-            Picker::Production(city) => PickerSnapshot::Production {
-                city,
-                rows: production_rows(view, city),
-            },
-            Picker::Research => PickerSnapshot::Research {
-                rows: research_rows(view),
-            },
+            Picker::Production(city) => {
+                let head = self.plan.production_queue(view, city).first().copied();
+                // As the web phone's cards (`cityCards.ts`): of the rows it cannot build, none that
+                // already stands somewhere ("The Yam Relay Station already stands in …") and none this
+                // people can never build. A row it can build is always listed.
+                let rows: Vec<_> = production_rows(view, city)
+                    .into_iter()
+                    .filter(|r| match r.blocked.as_deref() {
+                        None => true,
+                        Some(reason) => {
+                            !reason.contains(" already stands in ")
+                                && legatum_core::data::available_to_faction(faction, r.item)
+                        }
+                    })
+                    .collect();
+                let current = rows.iter().position(|r| Some(r.item) == head);
+                PickerSnapshot::Production {
+                    city,
+                    rows,
+                    current,
+                }
+            }
+            Picker::Research => {
+                let rows = research_rows(view);
+                let head = self.plan.research_queue(&view.research).first().copied();
+                let current = rows.iter().position(|r| Some(r.item) == head);
+                PickerSnapshot::Research { rows, current }
+            }
         });
         Ok(Snapshot {
             turn: view.turn,
@@ -992,7 +1066,21 @@ impl ClientSession {
                         name: legatum_core::data::tech_name(t).into(),
                     })
                     .collect(),
-                turns_left: view.research.turns_left,
+                turns_left: self
+                    .plan
+                    .research_queue(&view.research)
+                    .first()
+                    .and_then(|head| {
+                        if view.research.current == Some(*head) {
+                            view.research.turns_left
+                        } else {
+                            view.research
+                                .available
+                                .iter()
+                                .find(|t| t.tech == *head)
+                                .and_then(|t| t.turns)
+                        }
+                    }),
             },
             cities: {
                 let mut cities: Vec<CitySummary> = view
@@ -1486,6 +1574,19 @@ fn forecast_summary(
     }
 }
 
+/// Turns to finish `head` in `city`: the city's own count while it is what the city was already
+/// making (stored progress counts), else the picker's figure for it; None when neither knows.
+fn head_turns(city: &legatum_core::view::CityView, head: ProductionItem) -> Option<i32> {
+    let d = city.detail.as_ref()?;
+    if d.producing == Some(head) {
+        return d.turns_to_complete;
+    }
+    d.options
+        .iter()
+        .find(|o| o.item == head)
+        .and_then(|o| (o.turns > 0).then_some(o.turns))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1565,6 +1666,127 @@ mod tests {
         let mut s = ClientSession::new(&setup.to_string()).unwrap();
         s.call(r#"{"m":"plan_ahead","on":false}"#).unwrap();
         s
+    }
+
+    /// A map tap with a picker open only puts it away (no order behind a hidden forecast); the
+    /// picker marks the current choice; the top bar's turns follow the chosen technology.
+    #[test]
+    fn a_picker_absorbs_map_taps_and_turns_follow_the_choice() {
+        let mut s = session();
+        let snap = s.call(r#"{"m":"next_unit"}"#).unwrap();
+        let orders = snap.orders.len();
+        let snap = s.call(r#"{"m":"open_research"}"#).unwrap();
+        let Some(PickerSnapshot::Research { rows, .. }) = snap.picker else {
+            panic!("the research picker is open");
+        };
+        let unit = s.selected_unit().expect("a unit is selected").pos;
+        let tap = json!({ "m": "tap", "hex": { "q": unit.q + 1, "r": unit.r } }).to_string();
+        let snap = s.call(&tap).unwrap();
+        assert!(snap.picker.is_none(), "the tap put the picker away");
+        assert!(snap.preview.is_none(), "and previewed nothing");
+        assert_eq!(snap.orders.len(), orders, "and gave no order");
+
+        let pick = rows
+            .iter()
+            .find(|r| r.blocked.is_none() && r.turns.is_some())
+            .expect("a technology to research");
+        let snap = s
+            .call(&json!({ "m": "research", "tech": pick.item }).to_string())
+            .unwrap();
+        assert_eq!(snap.research.queue[0].item, pick.item);
+        assert_eq!(snap.research.turns_left, pick.turns);
+        let snap = s.call(r#"{"m":"open_research"}"#).unwrap();
+        let Some(PickerSnapshot::Research { rows, current }) = snap.picker else {
+            panic!("the research picker is open");
+        };
+        assert_eq!(current.map(|i| rows[i].item), Some(pick.item));
+    }
+
+    /// The turn button reaches every waiting unit: with three waiting and none given orders,
+    /// pressing it from the first goes round all three, never two in turn.
+    #[test]
+    fn next_decision_goes_round_every_waiting_unit() {
+        let mut s = session();
+        // Settle the cities and research so only units are left to decide, ending turns until
+        // three units or more wait for orders.
+        for _ in 0..30 {
+            // Found a city with any unit that can, so the cities train more units.
+            let snap = s.call(r#"{"m":"snapshot"}"#).unwrap();
+            for d in &snap.decisions {
+                if let Decision::Unit { id, .. } = d {
+                    let picked = s
+                        .call(&json!({ "m": "select_unit", "unit": id }).to_string())
+                        .unwrap();
+                    if let Some(Selected::Unit {
+                        found: Some(FoundState { ok: true, .. }),
+                        ..
+                    }) = picked.selected
+                    {
+                        s.call(r#"{"m":"found"}"#).unwrap();
+                    }
+                }
+            }
+            for _ in 0..8 {
+                let snap = s.call(r#"{"m":"snapshot"}"#).unwrap();
+                match snap.decisions.first() {
+                    Some(Decision::City { id, .. }) => {
+                        let id = *id;
+                        let snap = s.call(r#"{"m":"next_decision"}"#).unwrap();
+                        let Some(PickerSnapshot::Production { rows, .. }) = snap.picker else {
+                            panic!("the city's picker opens");
+                        };
+                        let row = rows.iter().find(|r| r.blocked.is_none()).unwrap();
+                        s.call(&json!({ "m": "build", "city": id, "item": row.item }).to_string())
+                            .unwrap();
+                    }
+                    Some(Decision::Research { .. }) => {
+                        let snap = s.call(r#"{"m":"next_decision"}"#).unwrap();
+                        let Some(PickerSnapshot::Research { rows, .. }) = snap.picker else {
+                            panic!("the research picker opens");
+                        };
+                        let row = rows.iter().find(|r| r.blocked.is_none()).unwrap();
+                        s.call(&json!({ "m": "research", "tech": row.item }).to_string())
+                            .unwrap();
+                    }
+                    _ => break,
+                }
+            }
+            let snap = s.call(r#"{"m":"snapshot"}"#).unwrap();
+            let units = snap
+                .decisions
+                .iter()
+                .filter(|d| matches!(d, Decision::Unit { .. }))
+                .count();
+            if units >= 3 {
+                break;
+            }
+            s.call(r#"{"m":"end_turn"}"#).unwrap();
+        }
+        let snap = s.call(r#"{"m":"deselect"}"#).unwrap();
+        let waiting: Vec<UnitId> = snap
+            .decisions
+            .iter()
+            .filter_map(|d| match d {
+                Decision::Unit { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            waiting.len() >= 3,
+            "the start has three units or more waiting: {waiting:?}"
+        );
+        let mut seen = Vec::new();
+        for _ in 0..waiting.len() {
+            s.call(r#"{"m":"next_decision"}"#).unwrap();
+            seen.push(s.selected_unit().expect("a unit in hand").id);
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(
+            seen.len(),
+            waiting.len(),
+            "Next reached every waiting unit: {seen:?}"
+        );
     }
 
     fn changes(s: &ClientSession) -> u64 {
