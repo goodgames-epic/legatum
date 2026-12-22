@@ -20,6 +20,7 @@ struct GameView: View {
             || (game.onlineSeatsOpen && game.snapshot?.online != nil)
             || game.snapshot?.warPrompt != nil || game.snapshot?.unitPage != nil
             || game.snapshot?.gameReport != nil || momentOpen
+            || game.snapshot?.team?.pageOpen == true
     }
 
     /// A game moment covers everything, pages included (NativeMoments.swift), once the turn's fights are over.
@@ -135,6 +136,9 @@ struct GameView: View {
                     SupplyPageView(page: page, game: game)
                 } else if let snapshot = game.snapshot, let page = snapshot.airPage {
                     AirWingPageView(page: page, snapshot: snapshot, game: game)
+                } else if let snapshot = game.snapshot, let team = snapshot.team, team.pageOpen {
+                    // A teammate's page and an Age card's Pay page (NativeTeam.swift).
+                    TeamLayer(snapshot: snapshot, team: team, game: game)
                 } else if let snapshot = game.snapshot, snapshot.rivals != nil || snapshot.empire != nil
                             || snapshot.deal != nil || snapshot.ledger != nil {
                     // The race and diplomacy pages (NativeRivals.swift).

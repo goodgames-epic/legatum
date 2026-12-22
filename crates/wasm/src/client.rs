@@ -126,6 +126,18 @@ enum Request {
     Supply,
     /// The finished game's report, without the empires' inks, or null (`legatum_client::postgame::game_report`).
     GameReport,
+    /// Your teammates a gift can reach, each with the forecast of a gift of `amount` (`legatum_client::diplomacy`).
+    TeamGifts {
+        #[serde(default)]
+        orders: Vec<Order>,
+        amount: i32,
+    },
+    /// Every Age card with its pay rows, risk line, payment words and first picks, and the recommended card's era
+    /// (`legatum_client::age_cards`).
+    AgeCards {
+        #[serde(default)]
+        orders: Vec<Order>,
+    },
 }
 
 /// Answer one request about `view` as JSON.
@@ -325,6 +337,32 @@ pub fn client_call(view_json: &str, request_json: &str) -> Result<String, String
                 .collect::<Vec<_>>()
         ),
         Request::GameReport => json!(legatum_client::postgame::game_report(&view, |_| String::new())),
+        Request::TeamGifts { orders, amount } => json!(
+            legatum_client::diplomacy::gift_teammates(&view)
+                .into_iter()
+                .map(|to| json!({
+                    "to": to,
+                    "forecast": legatum_client::diplomacy::gift_forecast(&view, to, amount, &orders),
+                }))
+                .collect::<Vec<_>>()
+        ),
+        Request::AgeCards { orders } => {
+            use legatum_client::age_cards as ac;
+            let cards = ac::age_cards(&view, &orders);
+            json!({
+                "cards": cards.iter().map(|c| json!({
+                    "card": c,
+                    "rows": ac::pay_rows(&view, c),
+                    "vp": ac::vp_after(&view, c),
+                    "risk": ac::risk_line(c),
+                    "words": ac::payment_words(c),
+                    "first": ac::first_veterans(c),
+                    "blocker": ac::pay_blocker(c, &ac::first_veterans(c)),
+                    "turns": ac::turns_to_score(&view, c),
+                })).collect::<Vec<_>>(),
+                "recommended": ac::recommended_card(&view, &cards).map(|c| c.era),
+            })
+        }
     };
     Ok(answer.to_string())
 }
