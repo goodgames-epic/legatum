@@ -1123,7 +1123,7 @@ dialog.settings-modal {
 .supply-stat.supply-short b, .supply-stat.supply-short .supply-name, .supply-stat .supply-idle { color: var(--bad); }
 .supply-stat .supply-alert, .supply-stat .supply-alert .icon { color: var(--bad); }
 .supply-stat .supply-idle { font: 700 12px/1 var(--sans); white-space: nowrap; }
-.supply-tip .supply-short-note { color: var(--bad); font-weight: 600; }
+.supply-tip .supply-short-note { color: var(--bad); font-weight: 600; text-wrap: pretty; }
 .supply-tip .supply-idle-list ul { list-style: none; margin: 2px 0 0; padding: 0; }
 .supply-tip .supply-idle-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 1px 0; }
 .supply-tip .supply-show-map { flex: none; font-size: 12px; }
@@ -1157,7 +1157,7 @@ dialog.settings-modal {
 .m-phone .supply-tip .bd-total > span:last-child { line-height: 22px; }
 /* A small phone's slip shows about four users, so the spare comes before them: it never waits behind a scroll. */
 .m-phone .supply-tip { display: flex; flex-direction: column; }
-.m-phone .supply-tip > :is(.bd-title, .supply-short-note) { order: -3; }
+.m-phone .supply-tip > :is(.bd-title, .supply-short-note, .supply-missing-note) { order: -3; }
 .m-phone .supply-tip > :is(.supply-totals, .bd-total) { order: -2; }
 .m-phone .supply-tip > .bd-total { border-top: 0; }
 .m-phone .supply-tip > .supply-spare-note { order: -1; }
