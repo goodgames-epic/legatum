@@ -95,7 +95,9 @@ Pull requests, each shipped and tested on its own:
    end, pending orders), drawn over the land and under the pieces as the web does, from marks the session
    publishes (attack targets on the map are PR 4, with the forecast strip); `legatum_map_pick` and
    `legatum_map_focus`; chunk uploads capped per frame (the view take-in was already off the main thread). Golden
-   against the web's drawing (`crates/render/tests/marks.rs`).
+   against the web's drawing (`crates/render/tests/marks.rs`). Since #2558 the marks are built in
+   `crates/client/src/marks.rs` and the tap decided in `map_tap.rs`, both shared with the web's Rust map; a selected
+   unit with no order but a standing destination (`goto`) shows its route there, as on the web.
 4. The SwiftUI shell behind the switch: the switch and fallback, title, game screen, unit tray, forecast strip, End
    turn. The iPhone workflow's path filters gain `crates/render/**`, `crates/client/**` and `crates/wasm/**` (a
    governance path: maintainer merge, in its own commit). As built: every engine and map call runs on one engine
@@ -583,19 +585,39 @@ As built:
 - In `crates/render`, art is read through `files.rs` and background painting goes through `work.rs`. Natively both are
   the disk and the threads they were. In the browser the worker supplies the files, decoded as they are first painted,
   and paints waiting chunks between frames.
+- It takes the map's orders (#2558). A click or tap selects (the ordinary map's cycle through a tile). With a unit in
+  hand the worker draws its reach, the route to the hovered tile, to a tapped tile waiting for its second tap, or to
+  where its order sends it, and the other units' order lines. A tap previews and a second tap orders; a right-click,
+  or a click in move or ranged mode, orders at once; a ranged unit shoots what it can hit. What a tap does and the
+  marks come from `legatum_client::map_tap` and `legatum_client::marks`, which the iPhone's session now uses too, so
+  the route drawn is the route ordered. The page carries the answer out with the ordinary map's commands (their
+  refusals, the War question). Its wrapper carries `data-game-map`, so the advisor's ring finds tiles on it, barbarian camps
+  wear their dashed hex, and a city's banner fades over a unit behind it
+  (`bannerUnitOverlapAlpha`, now in `crates/render`).
 - Checked by hand with `app/e2e-hosted/rustmap.spec.ts` under the hosted security headers, on WebGL2; the current code
   is not proven on WebGPU. `tools/perf/rustmap-frames.cjs` times it against the TypeScript map on a Mac; there are no
   valid frame times yet.
 
 Not yet:
 
-- Selection, reach, orders, animation and every other map input. The minimap, the lens buttons, the compass rose and
-  the advisor's ring on a tile are not shown.
-- City banners do not fade over a unit behind them (`bannerUnitOverlapAlpha`). Port this before players get this map.
-- The dashed red hex around a barbarian camp, which the native map draws from its session's marks. (The natural
-  wonders' badges and the edge vignette come with the pieces and the painted land, so both maps have them.)
+- Map inputs still the ordinary map's only: hovering for the tile card and the forecast card, a long press's tile card,
+  a double tap's zoom, dragging a route from the unit, Shift's stops on a route, tile pickers (a wonder's site, a tile
+  to buy, an improvement), an aircraft's base and targets, a campaign's ring, keyboard shortcuts on the map.
+  Selecting an aircraft or a campaign draws nothing yet.
+- The route planner is the iPhone's (`legatum_client::route`): it does not yet steer clear of known enemy reach or
+  plan through friends sure to clear their tile, as the ordinary map's does, and a War declared this turn does not
+  yet open the way for the preview.
+- Animation (the iPhone's combat and capture effects, #2381, are not played here yet); the minimap, the lens buttons
+  and the compass rose.
+- A faded banner fades as one picture: the ordinary map keeps a besieged city's health bar at least 78% opaque.
 - What the native map also lacks: the marks listed as still to port under Phase 1c (a city under attack shows no
   alarm).
+- What the ordinary map draws for a selected unit that this one does not yet: the touch confirm card on the first tap
+  (the waiting tap lives only in `RustMap.tsx`; the fix is to keep it in the store that `MapCanvas`'s touch card
+  reads), the ▲/▼ strength marks and the −N pills on enemies, a queued shot's outline on its target tile and the order
+  badge on the shooter, and the target mark when hovering an enemy in range.
+- Order lines: no line yet to another unit's standing destination (`goto`), and an order that will fail still draws
+  one; the ordinary map does the reverse on both.
 - Names and resource medallions are painted into the chunks, so between two chunk levels they shrink a little (at zoom
   1.8 a medallion is three quarters of the TypeScript map's size). The TypeScript map keeps their size at every zoom.
 - The opening view is centred on the whole window; the TypeScript map allows for the panels around it.
