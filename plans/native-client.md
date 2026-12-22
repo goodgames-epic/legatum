@@ -269,6 +269,18 @@ refused in the web's words when it is not a save, is damaged, has older rules or
 web save the phone does not use (rewinds, unit intros, live feedback) ride through its saves unchanged. The test
 switch and Turn times stay until native is the default.
 
+As built: the peoples' paintings (`NativePortraits.swift`). `PeoplePortrait` is the web phone's round portrait (40 pt in
+a row, 56 pt in the people picker, a dashed "?" for an empire not met or a random people); `PeopleBanner` is the wide
+strip over the New game page's "You play" card and a rival's page (the painting's top half, at most 430 pt wide,
+or 260 on a phone on its side, where the web cuts 18% down, so both faces are whole in every painting). The race rows show the portrait where the rank was, and the rank moves
+under the name ("2nd · War"). The pictures are the repository's 512 px paintings as JPEGs, copied by
+`tools/release/native-portraits.sh` (run by `app-dist.sh`; 1.1 MB) and scaled to their place off the main thread;
+`crates/native/tests/people_art.rs` fails when a people has no painting or emblem in the app. The web's phone rows show
+paintings, never emblems, so these rows have none. Not yet: portraits on the online seats, on
+the end's podium and on the moments' plates that name a people (they can use `PeoplePortrait`), the web's emblem on the race chip, and the web's portraits on the game menu, the faction
+goal's plate and the free technologies page, and the web's short identity line ("Alpine stewards of coin") under each name in the
+people picker: those lines are only in `app/src/factionSheets.ts` today.
+
 As built (2026-12-21): map lenses, the world map and city alarms (`NativeMapTools.swift`; `crates/client/src/lens.rs`,
 `alarms.rs`; `crates/native/src/lens.rs`, `worldmap.rs`; `crates/render/src/minimap.rs`). Two medallions on the right
 edge above the turn button, hidden while a surface is at the foot (`Foot.hasSurface`: the picker, the forecast strip
