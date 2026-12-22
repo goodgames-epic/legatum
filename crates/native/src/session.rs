@@ -18,6 +18,9 @@ use legatum_client::advisor::{
     AdvisorInput, AdvisorMemory, AdvisorTarget, Control, Screen, Suggestion, advisor_suggestion,
 };
 use legatum_client::cycle::{CycleEntry, next_in_cycle};
+/// The supply coins and each supply's page (`crates/native/src/supply.rs`).
+#[path = "supply.rs"]
+pub mod supply;
 #[path = "unit_orders.rs"]
 pub mod unit_orders;
 
@@ -472,6 +475,8 @@ pub struct Snapshot {
     pub moments_waiting: usize,
     /// What the music is for: War or Peace, your people, your era.
     pub music: legatum_client::music::MusicChoice,
+    /// The supply coins and the open supply's page (`supply.rs`).
+    pub supply: supply::SupplySnapshot,
 }
 
 /// The advisor's suggestion, with the picker row its current step rings when that picker is open.
@@ -596,6 +601,8 @@ pub enum PickerSnapshot {
 
 /// A local game played on the native screens.
 pub struct ClientSession {
+    /// The supply whose page is open (`supply.rs`).
+    supply: supply::SupplyUi,
     /// The game's handle in `GAMES` (owner `CLIENT_OWNER`).
     handle: u32,
     me: u8,
@@ -912,6 +919,7 @@ impl ClientSession {
             .and_then(|h| u32::try_from(h).ok())
             .expect("a handle");
         let mut session = ClientSession {
+            supply: Default::default(),
             handle,
             me,
             view,
@@ -976,6 +984,7 @@ impl ClientSession {
     ) -> Result<ClientSession, String> {
         remote.sent = Some(orders.clone());
         let mut session = ClientSession {
+            supply: Default::default(),
             handle: crate::next_handle(),
             me: view.me.0,
             view,
@@ -1513,6 +1522,9 @@ impl ClientSession {
     pub fn call(&mut self, request: &str) -> Result<Snapshot, String> {
         // A moment covers everything: a page tapped just as the turn resolved never opens under it.
         if !self.moments.is_empty() && opens_a_page(request) {
+            return self.snapshot();
+        }
+        if self.supply_call(request) {
             return self.snapshot();
         }
         let handled = self.economy_call(request);
@@ -2152,7 +2164,7 @@ impl ClientSession {
 
     /// Put the open page away; a city page puts its city (and its open picker) down too.
     fn close_page(&mut self) {
-        if self.economy.page.take().is_some() {
+        if self.economy.page.take().is_some() || self.supply.page.take().is_some() {
             return;
         }
         match self.page.take() {
@@ -2847,6 +2859,7 @@ impl ClientSession {
             unit_orders: self.unit_order_snapshot(),
             economy: self.economy_snapshot(),
             music: legatum_client::music::music_for_view(view),
+            supply: self.supply_snapshot(),
         })
     }
 

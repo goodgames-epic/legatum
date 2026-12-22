@@ -563,6 +563,17 @@ already sends the whole map once a seat's team is out, and Ready still paces the
 (`observer_perspective`) is not cheap on the online session, which reads `view.me` as the player's own seat (its
 eliminated check, its map handle, its moments); it needs that seat kept apart from the view's anchor first.
 
+As built (2026-12-22, #2556): Supply (`crates/client/src/supply.rs`, a port of `SupplyChips.tsx` and the supply half
+of `resources.ts`, parity in `app/src/client.wasm.test.ts`; `crates/native/src/supply.rs`, `NativeSupply.swift`;
+headless in `crates/native/tests/client_supply.rs` and `online.rs`). Under the top bar, a coin for each revealed
+strategic resource (the web phone's supply rail): its painting, its spare, and the alert mark when short or missing;
+VoiceOver reads the web's one line. A tap opens that supply's page, the web's supply tip: what is at work, where the
+supply goes (a tap on a row shows its unit or city on the map, the next one each time), what builds in progress hold,
+the shortage, the spare and what it still pays for, and each deposit by its place. For a supply you have none of while
+something waits on it (a building, unit, build or upgrade), the page says who needs it and who holds the deposits you
+have seen (or that a Levy takes it); when there is a deposit you could take, the dock's filled Show on map goes to the
+nearest one. Nothing here is an order, so online it reads the seat's own view the same way.
+
 ## Phase 3. Web and desktop use the Rust map
 
 - The renderer compiled to WebAssembly (WebGPU, WebGL2 fallback) replaces the TypeScript map; React panels stay.
