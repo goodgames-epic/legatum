@@ -18,17 +18,23 @@ struct PageFrame<Content: View, Dock: View>: View {
     let kicker: String?
     let dismiss: PageDismiss
     let showsDock: Bool
+    /// Controls under the title that stay put while the body scrolls.
+    let pinned: AnyView?
+    /// Which part of the page shows: a new one starts at its top.
+    let part: String
     let onBack: () -> Void
     let content: () -> Content
     let dock: () -> Dock
 
     init(title: String, kicker: String? = nil, dismiss: PageDismiss = .back, showsDock: Bool = true,
-         onBack: @escaping () -> Void,
+         pinned: AnyView? = nil, part: String = "", onBack: @escaping () -> Void,
          @ViewBuilder content: @escaping () -> Content, @ViewBuilder dock: @escaping () -> Dock) {
         self.title = title
         self.kicker = kicker
         self.dismiss = dismiss
         self.showsDock = showsDock
+        self.pinned = pinned
+        self.part = part
         self.onBack = onBack
         self.content = content
         self.dock = dock
@@ -65,6 +71,11 @@ struct PageFrame<Content: View, Dock: View>: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
+            if let pinned {
+                pinned
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 10)
+            }
             Rectangle().fill(Atlas.rule).frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -73,6 +84,7 @@ struct PageFrame<Content: View, Dock: View>: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .id(part)
             let docked = dock()
             if showsDock, !(docked is EmptyView) {
                 HStack {
