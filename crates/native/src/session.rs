@@ -574,9 +574,6 @@ struct Carried {
 /// The most rewinds a game keeps (TS `MAX_REWINDS`): the oldest go first.
 const MAX_REWINDS: usize = 1000;
 
-/// An offer to an AI empire in an online game: the phone cannot ask the host for the AI's price yet.
-const ONLINE_NO_QUOTES: &str = "No live price in online games.";
-
 /// End turn refused while the connection is down; a reconnect takes it back.
 const READY_WHEN_CONNECTED: &str = "You can be Ready once you are connected again.";
 
@@ -1777,7 +1774,7 @@ impl ClientSession {
                 affordable: false,
                 no_answer: false,
                 unavailable: false,
-                reason: Some(ONLINE_NO_QUOTES.into()),
+                reason: Some(crate::rivals::NO_LIVE_PRICE.into()),
                 blocked: true,
             });
         }
