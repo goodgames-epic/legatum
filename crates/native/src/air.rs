@@ -857,6 +857,7 @@ impl ClientSession {
             .unwrap_or([154, 51, 34, 255]);
         Some(AirMarks {
             center: city.pos,
+            size: (view.width, view.height),
             rings,
             candidates,
             hot: self.air.target,
@@ -1461,7 +1462,7 @@ mod tests {
         assert_eq!(row.line.as_deref(), Some("Upgrades to Bomber at turn end"));
         assert_eq!(
             row.cancel_label.as_deref(),
-            Some("Cancel upgrading the Biplane")
+            Some("Cancel upgrading Biplane")
         );
         call(
             &mut w.session,
