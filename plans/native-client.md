@@ -242,6 +242,32 @@ link (the web's link needs the site's address and build id, which the app does n
 the observer's perspective, hosting from a save on the screens (the engine path, `Host { save }`, exists and the tests use it), deal prices from AI empires (the offer rows are muted under one line, "No live price in online games."; the deal table says live price quotes aren't available and can still send the offer), and the host's game history. Forecasts, the war prompt's fight included, come from the host; an order the host refuses leaves the plan with its reason (while Ready, a refused order you queued sends the plan again and clears Ready, so the player taps Ready again; the notice says why. A refused build, step or campaign order the game added at Ready leaves Ready standing: the host skips that order when the turn ends). A same-turn reconnect forgets the answers still owed (`RemoteTurn::reconnected`), so a late answer never pairs with the wrong list and a lost forecast is asked again. A relaunch while Ready gets the Ready list back from the host: when Ready on the player's own orders gives that list again, the campaigns' orders are taken out of the plan, so their members stay in the campaign (`ClientSession::drop_campaign_orders`; otherwise the list stays as the plan). A guest's forecast questions go to the host 60 at once and 3 a second after, an aircraft's chosen target first, and only those the screen still shows wait (`RemoteTurn::asks_due`): the relay closes a guest that sends too many messages. Game moments come from the host's turn events, as a local turn's do; a game that ended while the phone was away opens on its end, Final standings works without a connection, and the game report and a fallen empire's plate say Leave game, which asks a host before it closes the game for everyone. A turn that resolved while the phone was away shows none of its moments, only your empire's fall or the game's end, both read from the view. An online game's menu has no Load an earlier turn or Save to file (the host keeps its turns). A host's game stops when the app
 leaves the screen (iOS suspends it; the relay keeps the room 120 s), as closing the tab does on the web.
 
+As built (2026-12-21): signing in and synced games (`crates/client/src/account.rs` for the words and the checks on
+every reply, `crates/native/src/cloud.rs` for what to send and what an answer means, `NativeAccount.swift` for the
+Keychain and HTTPS, `NativeAccountPage.swift`), against the website's accounts server, unchanged, in builds with
+`LEGATUM_ACCOUNTS_URL` (`accountsUrl` in `public/app-config.json`). Settings has the web's Account section; its page is
+the email, then the 6-digit code, then the synced games, Sync for a game only this phone has, Refresh, Sign
+out, and Delete account and each game's × on a second tap. A game started, or opened from a saved file, while signed in goes up after it starts,
+after each End turn and after going back to an earlier turn; the title's Continue opens a synced game newer than the
+phone's. On the Account page, opening a synced game takes two steps, as Load an earlier turn does: a tap chooses it, and the dock says which
+turns are played again before "Continue turn N". Unlike the web, Continue never offers a synced copy of a game that has
+turns here the server refused or has not had yet: only the Account page does, with that cost. Nor does it offer
+another game while the phone's newest one could not be opened again from the Account page. The autosaves
+(`saves.rs`) keep the newest turn of every synced game with turns still to send, however many games follow, also when
+the classic screens write them; a game never synced is kept only while it is one of the two newest. Removing a synced
+game leaves its unsent turns here, with a Sync button. Sync never replaces a copy on the server that this phone has not
+seen in the list it has just read: it is refused like any other conflict. As on the web, synced games are listed and offered last played first, and a
+game that failed to download stays in Continue; after a second failure Continue opens this phone's own game. An online game is not
+synced: its host keeps it. An upload is kept on
+the phone until it is answered and sent again byte for byte if it was not, so a lost answer never looks like another
+device's save. Headless in `crates/native/tests/cloud.rs`; signing in has worked in an iPhone simulator against a
+local server (`mobile/ios/screens/AccountTour.swift`), and has not been tried on an iPhone. Not yet: a game removed on another device still comes
+back if it is removed between this phone's list and its next upload, if the account lists 10 games again (#2441
+fixes it on the server), or if the removed game's first upload was never answered; the leader's portrait on a synced game's row; hiding Refresh;
+"On this phone" on rows that look alike; ignoring a tap on the title's Continue in its first 400 ms; opening one with other human players (the row says so); dropping the game uploaded longest ago from the list past ten,
+before the next Refresh (#2496); one sign-in for the native and the classic screens (each keeps
+its own); the game menu's own Account row (it is in Settings).
+
 As built: game moments (`crates/native/src/moments.rs`, `NativeMoments.swift`). The session finds them in each
 resolved turn's events and queues them, one on screen at a time over everything: your new era (what it brings, the
 era's film, Choose research when nothing is queued), a new Age's score check (your VP as the target's boxes, where
