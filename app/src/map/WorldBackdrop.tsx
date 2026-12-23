@@ -11,6 +11,8 @@ import { HEX_W, ROW_H } from './grid';
 
 const W = 44;
 const H = 28;
+/** Relief pixels per world unit: a little above the overview scale (0.3) the backdrop is painted at. At the game map's 2, the ranges took over 10 s to fill in on a slow machine. */
+const BACKDROP_RELIEF = 0.5;
 
 let world: PlayerView | null = null;
 /** Not a game: only what the land painter reads. A field it starts to read must be added here (the cast hides it). */
@@ -55,7 +57,7 @@ export function WorldBackdrop() {
     // Target TerrainCache's OVERVIEW mip (0.3): behind the parchment veil it renders the entire world
     // in 2 chunks (~100ms) at any viewport size, eliminating progressive chunk-boundary seams.
     const dpr = Math.min(1, 0.3 / initZoom);
-    const cache = new TerrainCache(view, MAP_STYLES.atlas, dpr);
+    const cache = new TerrainCache(view, MAP_STYLES.atlas, dpr, undefined, false, BACKDROP_RELIEF);
     let raf = 0;
     const reveal = () => {
       window.clearTimeout(revealTimer);
