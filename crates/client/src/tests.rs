@@ -970,26 +970,18 @@ fn a_build_that_takes_a_tile_is_one_row_with_its_tiles() {
     assert_eq!(dam.item, wonder(desert), "the tile that gives up least");
     assert_eq!(dam.sites[0].note, "Gives up 1 Gold");
     assert_eq!(dam.sites[1].note, "Gives up 2 Food");
-    // The tile in hand leads, and the rest keep their order.
+    // The row can stand for another tile; the tiles keep their order.
     let other = dam.sites[2].item;
-    let rest: Vec<_> = dam
-        .sites
-        .iter()
-        .map(|x| x.item)
-        .filter(|x| *x != other)
-        .collect();
+    let order: Vec<_> = dam.sites.iter().map(|x| x.item).collect();
     assert!(dam.covers(other));
     dam.show(other);
     assert_eq!(dam.item, other);
-    assert_eq!(dam.sites[0].item, other);
-    assert_eq!(
-        dam.sites[1..].iter().map(|x| x.item).collect::<Vec<_>>(),
-        rest
-    );
-    // Two tiles that read the same are one choice, and the tile in hand is the one that stays.
+    assert_eq!(dam.sites.iter().map(|x| x.item).collect::<Vec<_>>(), order);
+    // Two tiles that read the same are one choice, and the row's own tile is the one that stays.
     let mut twins = dam.clone();
-    twins.sites[1].place = twins.sites[0].place.clone();
-    twins.sites[1].note = twins.sites[0].note.clone();
+    twins.sites[2].place = twins.sites[0].place.clone();
+    twins.sites[2].note = twins.sites[0].note.clone();
+    twins.sites[2].turns = twins.sites[0].turns;
     twins.merge_alike();
     assert_eq!(twins.sites.len(), dam.sites.len() - 1);
     assert_eq!(twins.sites[0].item, other);
@@ -1299,4 +1291,59 @@ fn yield_tiles_list_explored_land_but_not_towns() {
     // Tile order, row by row, as `buildOverlayTiles` lists them.
     let order: Vec<usize> = tiles.iter().map(|t| view.index(t.hex).unwrap()).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]));
+}
+
+// ---- an empire not met ----
+
+/// Fogged land shows its owner, so words about it must not name an empire you have not met.
+#[test]
+fn land_of_an_empire_not_met_never_names_it() {
+    use legatum_core::settlement::SiteBlocker;
+    let mut s = game_with(
+        &[0, 1, 2],
+        &[Faction::Switzerland, Faction::Rome, Faction::Sparta],
+        RelationState::Peace,
+    );
+    city(&mut s, 0, hex(1, 1));
+    let mut view = view_of(s, 0);
+    for (owner, at) in [(1, hex(5, 5)), (2, hex(3, 7))] {
+        let i = view.index(at).unwrap();
+        view.tiles[i].explored = true;
+        view.tiles[i].owner = Some(PlayerId(owner));
+        view.tiles[i].resource = Some(legatum_core::resources::Resource::Iron);
+    }
+    let said = |view: &PlayerView| {
+        let blocker = crate::founding::FoundBlocker::Site {
+            blocker: SiteBlocker::Foreign(PlayerId(1)),
+        };
+        let iron = legatum_core::resources::Resource::Iron;
+        (
+            crate::founding::found_blocker_text(view, &blocker, true),
+            crate::supply::deposit_holders(view, iron).empires,
+        )
+    };
+    view.royal_tombs = vec![legatum_core::view::GoalCityView {
+        of: PlayerId(1),
+        holder: PlayerId(2),
+        city: legatum_core::CityId(99),
+        at: hex(5, 5),
+        name: "Memphis".into(),
+    }];
+    let tomb = |view: &PlayerView| {
+        let look = crate::look::tile_look(view, hex(5, 5), false).unwrap();
+        serde_json::to_string(&look).unwrap()
+    };
+    let all: Vec<TeamId> = view.players.iter().map(|p| p.team).collect();
+    view.diplomacy.met = all;
+    let (land, iron) = said(&view);
+    assert_eq!(land, "This tile belongs to Rome");
+    assert!(iron.contains(&"Rome".into()) && iron.contains(&"Sparta".into()));
+    assert!(tomb(&view).contains("Rome's Royal Tomb: Sparta"));
+    view.diplomacy.met = vec![view.team];
+    let (land, iron) = said(&view);
+    assert_eq!(land, "This tile belongs to an unknown empire");
+    assert_eq!(iron, ["an unknown empire"]);
+    let look = tomb(&view);
+    assert!(look.contains("An unknown empire's Royal Tomb: the empire holding it scores 2 VP."));
+    assert!(!look.contains("Rome") && !look.contains("Sparta"), "{look}");
 }

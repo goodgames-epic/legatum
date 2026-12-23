@@ -42,10 +42,10 @@ fn a_new_game_shows_the_race_with_every_rival_unknown() {
     let setup = legatum_wasm::json::setup_to_value(&setup).to_string();
     let mut session = ClientSession::new(&setup).unwrap();
     let s = call(&mut session, json!({ "m": "snapshot" }));
-    assert_eq!(s["race"]["you"]["name"], "You");
-    assert_eq!(s["race"]["you"]["vp"], 0);
-    assert!(s["race"]["you"]["target"].as_u64().unwrap() > 0);
-    assert_eq!(s["race"]["rival"]["name"], "Unknown", "{}", s["race"]);
+    assert_eq!(s["top"]["race"]["you"], "0");
+    assert_ne!(s["top"]["race"]["of"], "/0");
+    // Nobody is ahead of you, so no rival is named.
+    assert!(s["top"]["race"]["rival"].is_null());
     assert!(s["rivals"].is_null(), "the page opens only when asked");
 
     let s = call(&mut session, json!({ "m": "open_rivals" }));
@@ -186,6 +186,11 @@ fn an_offer_is_the_first_decision_and_opens_its_empires_page() {
     let s = call(&mut session, json!({ "m": "end_turn" }));
     assert!(s["empire"].is_null() && s["rivals"].is_null());
     assert_eq!(s["turn"], 21);
+    // The turn's own moments cover every page until they are put away.
+    let mut top = s;
+    while !top["moment"].is_null() {
+        top = call(&mut session, json!({ "m": "dismiss_moment" }));
+    }
     let s = call(
         &mut session,
         json!({ "m": "open_empire", "team": SWITZERLAND }),
@@ -314,8 +319,12 @@ fn a_met_rival_takes_offers_gifts_and_war_through_its_page() {
 
     // War stays queued through End turn: the next turn they are at War.
     call(&mut session, json!({ "m": "declare_war", "team": team }));
-    let s = call(&mut session, json!({ "m": "end_turn" }));
+    let mut s = call(&mut session, json!({ "m": "end_turn" }));
     assert!(s["rivals"].is_null());
+    // A new unit's plate, say, covers the pages until it is put away.
+    while !s["moment"].is_null() {
+        s = call(&mut session, json!({ "m": "dismiss_moment" }));
+    }
     let s = call(&mut session, json!({ "m": "open_empire", "team": team }));
     assert_eq!(s["empire"]["relation"], "War", "{}", s["empire"]);
     assert!(s["empire"]["war"].is_null(), "no Declare War while at War");

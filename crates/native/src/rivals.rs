@@ -1,5 +1,4 @@
-//! The victory race and diplomacy on the native screens (`plans/native-client.md` Phase 2b): the race strip the
-//! top bar always shows, the Rivals page (living teams ranked, Peace or War in words, empires not met yet
+//! The victory race and diplomacy on the native screens (`plans/native-client.md` Phase 2b): the Rivals page (living teams ranked, Peace or War in words, empires not met yet
 //! "Unknown"), and one empire's page (where you stand, offers to answer, what it would agree to now with its
 //! price from your side, Give Gold, a treaty's ending, and Declare War last). The rules and the order slots are
 //! `legatum_client::diplomacy`; this module turns them into what SwiftUI draws, in the web's words
@@ -10,6 +9,7 @@ use legatum_client::diplomacy::{
     gift_recipient, gold_for_viewer, incoming_offers, is_score_game, race, relation_misfit,
     relation_with, treaty_name, unmet_team, uses_gold, verb_for, war_declaration,
 };
+use legatum_client::report::cap;
 use legatum_core::diplomacy::{
     Agreement, BETRAYAL_TURNS, DiplomaticAction, ProposalId, RelationState, TreatyKind,
 };
@@ -36,53 +36,6 @@ pub struct Quote {
     /// No price can be asked here (an online game on the phone): the offer row is blocked with `reason`, not refused.
     #[serde(skip)]
     pub blocked: bool,
-}
-
-/// The race in one line, always on the top bar: your VP (or score) and the best rival's.
-#[derive(Debug, Serialize)]
-pub struct RaceStrip {
-    pub score_game: bool,
-    pub you: RaceFigure,
-    /// The best-placed rival ("Unknown" when not met).
-    pub rival: Option<RaceFigure>,
-    /// You rank first (ties included).
-    pub leading: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RaceFigure {
-    pub name: String,
-    pub vp: u32,
-    pub target: u32,
-    pub score: Option<u32>,
-}
-
-pub fn strip(view: &PlayerView) -> RaceStrip {
-    let rows = race(view);
-    let figure = |r: &legatum_client::diplomacy::RaceTeam| RaceFigure {
-        name: if r.you {
-            "You".into()
-        } else if r.unmet {
-            "Unknown".into()
-        } else {
-            empire_name(view, r.team)
-        },
-        vp: r.vp,
-        target: r.target,
-        score: r.score,
-    };
-    let you = rows.iter().find(|r| r.you);
-    RaceStrip {
-        score_game: is_score_game(view),
-        you: you.map(figure).unwrap_or(RaceFigure {
-            name: "You".into(),
-            vp: 0,
-            target: 0,
-            score: None,
-        }),
-        rival: rows.iter().find(|r| !r.you).map(figure),
-        leading: you.is_some_and(|r| r.rank == 1),
-    }
 }
 
 /// The Rivals page: one row per living team, best first, unmet 0-VP rivals that share a target folded into one.
@@ -133,7 +86,7 @@ pub enum RivalRow {
 
 const ORDINAL: [&str; 8] = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
 
-fn rank_word(rank: u32) -> String {
+pub(crate) fn rank_word(rank: u32) -> String {
     ORDINAL
         .get(rank.saturating_sub(1) as usize)
         .map_or_else(|| format!("#{rank}"), |s| s.to_string())
@@ -443,10 +396,7 @@ fn names(view: &PlayerView, teams: &[TeamId]) -> String {
             seen.push(*t);
         }
     }
-    seen.iter()
-        .map(|t| empire_name(view, *t))
-        .collect::<Vec<_>>()
-        .join(" and ")
+    crate::moments::teams_named(view, &seen)
 }
 
 fn gold_text(n: i32) -> String {
@@ -596,7 +546,7 @@ pub fn offer_row(
                     seen
                 })
                 .iter()
-                .map(|t| legatum_client::coalition::head_name(view, *t))
+                .map(|t| legatum_client::coalition::head_name_if_met(view, *t))
                 .collect::<Vec<_>>()
                 .join(" and ")
         ));
@@ -763,7 +713,7 @@ pub(crate) fn action_lines(
     if !against_you.is_empty() {
         lines.push(format!(
             "{} would defend {} and be at War with you.",
-            names(view, &against_you),
+            cap(&names(view, &against_you)),
             empire_name(view, team)
         ));
     }
@@ -774,7 +724,10 @@ pub(crate) fn action_lines(
         .map(|w| w.team)
         .collect();
     if !helpers.is_empty() {
-        lines.push(format!("{} would join your war.", names(view, &helpers)));
+        lines.push(format!(
+            "{} would join your war.",
+            cap(&names(view, &helpers))
+        ));
     }
     let asked: Vec<TeamId> = action
         .calls
@@ -785,7 +738,7 @@ pub(crate) fn action_lines(
     if !asked.is_empty() {
         lines.push(format!(
             "{} would be asked to join. They may decline.",
-            names(view, &asked)
+            cap(&names(view, &asked))
         ));
     }
     lines
@@ -878,7 +831,7 @@ pub fn empire_page(
                 title: format!(
                     "{name} {} you to war with {}",
                     verb_for(&name, "call"),
-                    empire_name(view, c.target)
+                    names(view, &[c.target])
                 ),
                 lines: vec![format!("Answer by turn {}.", c.respond_by)],
                 accept: "Join the war".into(),
@@ -1078,6 +1031,31 @@ fn deal_terms_short(order: &Order) -> Option<String> {
         (false, true) => Some(format!("You give {give}")),
         (true, false) => Some(format!("They give {get}")),
         (false, false) => Some(format!("You give {give}; they give {get}")),
+    }
+}
+
+/// What an offer gives and asks, after its name in This turn: " · you pay 40 Gold if accepted", " · asks 40 Gold" (TS
+/// `describeOrder`); a deal with more than Gold in it says both sides.
+pub(crate) fn deal_terms(order: &Order) -> String {
+    let Order::ProposeTreaty {
+        kind,
+        gold,
+        gold_per_turn,
+        resources,
+        ..
+    } = order
+    else {
+        return String::new();
+    };
+    if *gold_per_turn != 0 || !resources.is_empty() {
+        let words = deal_words(*kind, order);
+        let terms = words.split_once(": ");
+        return terms.map_or(String::new(), |(_, terms)| format!(" · {terms}"));
+    }
+    match *gold {
+        0 => String::new(),
+        n if n > 0 => format!(" · you pay {} Gold if accepted", gold_text(n)),
+        n => format!(" · asks {} Gold", gold_text(-n)),
     }
 }
 

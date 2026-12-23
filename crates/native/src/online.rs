@@ -267,9 +267,9 @@ impl RemoteTurn {
     }
 
     /// Ready, or back to planning (the turn button).
-    pub fn toggle_ready(&mut self) {
-        self.ready = !self.ready;
-        self.want_ready = Some(self.ready);
+    pub fn set_ready(&mut self, ready: bool) {
+        self.ready = ready;
+        self.want_ready = Some(ready);
     }
 
     /// The seats and Ready as the game screen shows them.
@@ -302,6 +302,14 @@ impl RemoteTurn {
                     .unwrap_or_else(|| people_adjective(&s.faction)),
             )
         };
+        let face = |s: &SeatStatus| {
+            if unmet(s) {
+                return None;
+            }
+            player_of(s)
+                .map(|p| format!("{:?}", p.faction))
+                .or_else(|| portrait_of(&s.faction))
+        };
         let others = || self.others_alive(view);
         let away: Vec<&SeatStatus> = if self.conn == Conn::Open {
             others().filter(|s| !s.connected).collect()
@@ -333,6 +341,7 @@ impl RemoteTurn {
                     name: shown_name(s),
                     people: people(s),
                     people_adjective: adjective(s),
+                    faction: face(s),
                     me,
                     ready,
                     connected,
@@ -561,6 +570,10 @@ pub struct SeatLine {
     /// "Mongol", "Swiss": names the empire ("the Mongol empire"); `people` is plural. None while unmet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub people_adjective: Option<String>,
+    /// Whose portrait the row shows: the people it plays in this game. None for an empire not met, and for a seat this
+    /// view doesn't list whose choice is Random.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faction: Option<String>,
     pub me: bool,
     pub ready: bool,
     pub connected: bool,
@@ -790,12 +803,15 @@ pub enum OnlineRequest {
     RoomChange {
         change: Value,
     },
-    /// Host: take a player out of a seat, or open a disconnected seat (room or game).
+    /// Host: take a player out of a seat, or open a disconnected seat (room or game). `name` is the player the host
+    /// saw there: refused when someone else has the seat by now.
     Remove {
         seat: usize,
+        name: String,
     },
     OpenSeat {
         seat: usize,
+        name: String,
     },
     /// Host: start the game.
     Start,
@@ -916,6 +932,7 @@ pub struct RoomSeat {
     pub team_id: i64,
     /// "you", "human", "ai" or "closed".
     pub kind: &'static str,
+    /// Whose portrait the row shows; none for a random people, or an open or closed seat.
     pub faction: Option<String>,
     pub ready: bool,
     pub mine: bool,
@@ -933,6 +950,13 @@ pub struct GameSeat {
     pub people: String,
     /// "Mongol", "Swiss": for "Take the Mongol seat".
     pub people_adjective: String,
+    /// Whose portrait the row shows; none for a random people.
+    pub faction: Option<String>,
+}
+
+/// The people whose portrait a seat shows: a random one has none yet.
+fn portrait_of(faction: &str) -> Option<String> {
+    (faction != "Random").then(|| faction.to_string())
 }
 
 fn people_name(faction: &str) -> String {
@@ -1190,8 +1214,8 @@ impl Online {
                     }
                 }
             }
-            OnlineRequest::Remove { seat } => self.admin(seat, true),
-            OnlineRequest::OpenSeat { seat } => self.admin(seat, false),
+            OnlineRequest::Remove { seat, name } => self.admin(seat, &name, true),
+            OnlineRequest::OpenSeat { seat, name } => self.admin(seat, &name, false),
             OnlineRequest::Start => {
                 if let Some(Role::Host(host)) = &mut self.role {
                     match host.start(now) {
@@ -1277,8 +1301,29 @@ impl Online {
         }
     }
 
-    fn admin(&mut self, seat: usize, remove: bool) {
+    /// The player in `seat` now, as the host's screen names it (OnlineScreens.swift).
+    fn player_in(&mut self, seat: usize) -> Option<String> {
+        if let Some(session) = &mut self.session {
+            let seats = &session.remote_mut()?.seats;
+            return seats.iter().find(|s| s.seat == seat).map(shown_name);
+        }
+        let room = self.room_view()?;
+        room.seats
+            .into_iter()
+            .find(|s| s.index == seat)
+            .map(|s| s.occupant.unwrap_or_else(|| "this player".into()))
+    }
+
+    fn admin(&mut self, seat: usize, name: &str, remove: bool) {
         let in_game = self.session.is_some();
+        if self.player_in(seat).as_deref() != Some(name) {
+            // In a game the players page already shows who has the seat.
+            if !in_game {
+                self.problem = Some("That player is no longer in that seat.".into());
+            }
+            return;
+        }
+        self.problem = None;
         if let Some(link) = &mut self.link
             && matches!(self.role, Some(Role::Host(_)))
         {
@@ -2016,6 +2061,7 @@ impl Online {
                     name: s.name.clone(),
                     people: people_name(&s.faction),
                     people_adjective: people_adjective(&s.faction),
+                    faction: portrait_of(&s.faction),
                 })
                 .collect();
             return Some(RoomView {
@@ -2163,7 +2209,7 @@ impl Online {
                 team: format!("Team {label}"),
                 team_id: team,
                 kind: slot_kind,
-                faction: (kind != "closed").then_some(faction),
+                faction: portrait_of(&faction).filter(|_| kind != "closed" && !open),
                 ready: ready || (i == 0 && connected),
                 mine,
                 open,
@@ -2647,11 +2693,16 @@ mod tests {
                 view.players[1].faction
             ))
         );
+        let face = |i: usize| Some(format!("{:?}", view.players[i].faction));
+        assert_eq!(status.seats[0].faction, face(0));
+        assert_eq!(status.seats[1].faction, face(1));
         for idx in [2, 3] {
             assert_eq!(status.seats[idx].people, "Not met yet");
+            assert_eq!(status.seats[idx].faction, None);
             assert_eq!(status.seats[idx].people_adjective, None);
             let encoded = serde_json::to_value(&status.seats[idx]).unwrap();
             assert!(encoded.get("people_adjective").is_none());
+            assert!(encoded.get("faction").is_none());
         }
         // An unmet disconnected seat's away line never names its empire, with or without AI stand-in.
         r.conn = Conn::Open;

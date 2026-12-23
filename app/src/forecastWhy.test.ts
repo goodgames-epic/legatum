@@ -66,7 +66,7 @@ describe("Why? on the phone's forecast strip: every number with its breakdown (i
     expect(both.blocks.map((b) => b.key)).toEqual(['assault']);
     expect(both.result).toBeNull();
     // Melee: one attack, then orders; based on what you can see.
-    expect(w.rules.some((r) => r.key === 'pursuit' && r.text.startsWith('One attack this turn'))).toBe(true);
+    expect(w.rules.some((r) => r.key === 'pursuit' && r.text.startsWith('Your Spearman attacks once'))).toBe(true);
     expect(occupationLockShort(v, spear, city)).toMatch(/^Your unit stays in Geneva as its garrison until Peace with .+\.$/);
     expect(occupationLockShort(v, spear, { ...city, occupation_lock: null as never })).toBeNull();
   });
@@ -134,9 +134,9 @@ describe("Why? on the phone's forecast strip: every number with its breakdown (i
     const none = fight({ defender_hp: 200, expected_damage_to_defender: 0, walls: { ...f.walls!, expected_damage: 0 } });
     expect(forecastWhy(none, forecastModel(none, true, v, spear, city.pos, []), v, spear, city.pos, { ranged: true }).health.map((h) => h.label)).toEqual(['Your Spearman', 'Geneva']);
     const how = (x: BattleForecast) => why(x).rules.find((r) => r.key === 'city-fire-how')!.text;
-    expect(how(f)).toBe('A city fires at the unit with the least health in range, before anyone moves. Your attack then fights at the reduced health.');
+    expect(how(f)).toBe('A city fires at the unit with the least health in range, before anyone moves. Your unit then attacks with the health it has left.');
     // Fought at another strength (this unit defends at 25, not 48): stated in plain English, not a formula (#2696).
-    expect(how({ ...f, city_strike: strike(25) })).toBe("Geneva fires at the unit with the least health in range, before anyone moves. Its strength is 30 against your Spearman's 25. Your attack then fights at the reduced health.");
+    expect(how({ ...f, city_strike: strike(25) })).toBe("Geneva fires at the unit with the least health in range, before anyone moves. Its strength is 30 against your Spearman's 25. Your unit then attacks with the health it has left.");
     // Ranged attack on a city: says once that a shot cannot capture (#2696).
     const archer = addUnit(v, 0, 'Archer', { q: 5, r: 4 });
     const rangedAssault = { ...a, can_capture: false } as CityAssaultForecast;

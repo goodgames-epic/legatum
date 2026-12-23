@@ -16,6 +16,9 @@ use legatum_native::online::wire::{
 use legatum_native::online::{Config, HttpWant, Online, OnlineView};
 use legatum_native::session::ClientSession;
 use serde_json::{Value, json};
+
+mod press;
+use press::press;
 use std::collections::HashMap;
 
 const ROOM: &str = "abcdefghijkmnpqr";
@@ -125,6 +128,12 @@ impl World {
         };
         self.call(phone, json!({ "m": "pump" }));
         snap
+    }
+
+    /// A button of the selected unit on a phone's game screen.
+    fn press(&mut self, phone: usize, key: &str) -> Value {
+        let request = press(&self.snapshot(phone), key);
+        self.play(phone, request)
     }
 
     fn snapshot(&mut self, phone: usize) -> Value {
@@ -399,6 +408,10 @@ fn started_on(team: bool, map: Option<&str>) -> World {
     assert_eq!(v["screen"], "room", "{v}");
     let seats = v["room"]["seats"].as_array().unwrap().clone();
     assert!(seats[1]["can_take"] == true, "{seats:?}");
+    assert!(
+        seats[1]["faction"].is_null(),
+        "an open seat shows no people's portrait: {seats:?}"
+    );
     w.call(1, json!({ "m": "room_take", "seat": 1 }));
     assert_eq!(w.view(1)["room"]["my_seat"], 1);
     if team {
@@ -443,7 +456,7 @@ fn two_humans_play_turns_through_the_relay() {
     assert_eq!(host["online"]["waiting_for"], json!(["Bo"]));
 
     // The guest founds a city with its first settler; its orders reach the host as they change.
-    let snap = w.play(1, json!({ "m": "found" }));
+    let snap = w.press(1, "found");
     assert!(snap["notice"].is_null(), "{snap}");
 
     // Ready: the host's End turn alone does not end the turn.
@@ -475,9 +488,12 @@ fn two_humans_play_turns_through_the_relay() {
         "{s}"
     );
 
-    // Ready can be taken back before everyone is Ready.
-    w.play(0, json!({ "m": "end_turn" }));
-    w.play(0, json!({ "m": "end_turn" }));
+    // Ready asked for twice is Ready once; it can be taken back before everyone is Ready.
+    w.play(0, json!({ "m": "end_turn", "ready": true }));
+    let s = w.play(0, json!({ "m": "end_turn", "ready": true }));
+    assert_eq!(s["online"]["ready"], true);
+    let s = w.play(0, json!({ "m": "end_turn", "ready": false }));
+    assert_eq!(s["online"]["ready"], false);
     w.play(1, json!({ "m": "end_turn" }));
     assert_eq!(w.turn(1), 2);
     w.play(0, json!({ "m": "end_turn" }));
@@ -514,12 +530,13 @@ fn a_guest_gives_gold_to_its_teammate_through_the_host() {
         "{}",
         snap["orders"]
     );
-    let strip = snap["economy"]["strip"].as_array().unwrap();
+    let list = w.play(1, json!({ "m": "open_this_turn" }));
+    let rows = list["turn_list"]["page"]["orders"].as_array().unwrap();
     assert!(
-        strip
-            .iter()
-            .any(|r| r["cancel"] == json!({ "m": "cancel_gift_to", "to": host })),
-        "{strip:?}"
+        rows.iter().any(|r| r["cancel_label"]
+            .as_str()
+            .is_some_and(|l| l.starts_with("Cancel the gift to "))),
+        "{rows:?}"
     );
     // The host's answer holds no refusal of it.
     let snap = w.snapshot(1);
@@ -542,7 +559,7 @@ fn a_guest_gives_gold_to_its_teammate_through_the_host() {
 #[test]
 fn a_guest_who_drops_reconnects_to_its_seat() {
     let mut w = started(false);
-    w.play(1, json!({ "m": "found" }));
+    w.press(1, "found");
     // The guest's network drops.
     w.lose_network(1);
     let closed = w.snapshot(1);
@@ -597,7 +614,13 @@ fn a_guest_sees_its_supply() {
 #[test]
 fn the_host_removes_a_player_and_leaving_ends_the_room() {
     let mut w = started(false);
-    w.call(0, json!({ "m": "remove", "seat": 1 }));
+    // The host saw another player in that seat: Bo stays.
+    w.call(0, json!({ "m": "remove", "seat": 1, "name": "Cy" }));
+    assert_eq!(w.snapshot(0)["online"]["seats"][1]["connected"], true);
+    // A second tap removes no one else.
+    for _ in 0..2 {
+        w.call(0, json!({ "m": "remove", "seat": 1, "name": "Bo" }));
+    }
     let v = w.view(1);
     assert!(v["ended"].is_string(), "{v}");
     let host = w.snapshot(0);
@@ -623,6 +646,10 @@ fn a_room_seat_is_left_and_a_late_guest_takes_an_open_game_seat() {
     w.call(1, json!({ "m": "room_leave" }));
     assert!(w.view(1)["room"]["my_seat"].is_null());
     w.call(1, json!({ "m": "room_take", "seat": 1 }));
+    // Remove, meant for a player who left the seat before the tap arrived, takes out no one else.
+    let view = w.call(0, json!({ "m": "remove", "seat": 1, "name": "Cy" }));
+    assert!(view.notice.is_some());
+    assert_eq!(w.view(1)["room"]["my_seat"], 1);
     w.call(1, json!({ "m": "room_ready", "ready": true }));
     w.call(0, json!({ "m": "start" }));
     assert_eq!(w.view(0)["screen"], "game");
@@ -633,13 +660,18 @@ fn a_room_seat_is_left_and_a_late_guest_takes_an_open_game_seat() {
         "a guest keeps its seat's credential"
     );
     w.wait(500.0);
-    w.call(0, json!({ "m": "open_seat", "seat": 1 }));
+    for _ in 0..2 {
+        w.call(0, json!({ "m": "open_seat", "seat": 1, "name": "Bo" }));
+    }
     w.call(2, json!({ "m": "list", "on": true }));
     let rows = w.view(2)["games"]["rows"].clone();
     assert_eq!(rows[0]["playing"], true, "{rows}");
     w.call(2, json!({ "m": "join", "room": ROOM, "playing": true }));
     let seats = w.view(2)["room"]["game_seats"].clone();
     assert_eq!(seats[0]["seat"], 1, "{seats}");
+    let playing = w.snapshot(0)["online"]["seats"][1]["faction"].clone();
+    assert!(playing.is_null(), "the host has not met Bo's empire yet");
+    assert!(seats[0]["faction"].is_string(), "whose seat Cy would take");
     w.call(2, json!({ "m": "game_take", "seat": 1 }));
     assert_eq!(w.view(2)["screen"], "game", "{}", w.view(2));
     assert_eq!(w.snapshot(2)["turn"], 1);
@@ -722,7 +754,7 @@ fn a_refused_host_a_game_works_again_after_the_wait() {
 #[test]
 fn an_automated_city_chooses_its_build_at_ready() {
     let mut w = started(false);
-    w.play(1, json!({ "m": "found" }));
+    w.press(1, "found");
     w.play(0, json!({ "m": "end_turn" }));
     w.play(1, json!({ "m": "end_turn" }));
     assert_eq!(w.turn(1), 2);
@@ -827,15 +859,27 @@ fn a_guests_ranged_shot_gets_the_hosts_forecast() {
         spawn_unit(state, FOE, UnitKind::Spearman, Hex::from_offset(8, 6));
     });
     w.play(1, json!({ "m": "select_unit", "unit": archer.0 }));
-    let snap = w.play(1, json!({ "m": "tap", "hex": at(8, 6) }));
-    assert_eq!(snap["preview"]["ranged"], true, "{snap}");
-    // The phone holds no game: the host answers, and the next look shows the odds.
+    // The phone holds no game: the host answers, and the next look shows the odds. Until then the attack waits, on a
+    // second tap as on its button.
+    let session = w.phones[1].online.session().expect("a game on screen");
+    let tap = json!({ "m": "tap", "hex": at(8, 6) }).to_string();
+    let confirm = json!({ "m": "confirm", "unit": archer.0, "target": at(8, 6), "ranged": true });
+    for request in [tap.clone(), tap, confirm.to_string()] {
+        let snap = serde_json::to_value(session.call(&request).unwrap()).unwrap();
+        assert_eq!(snap["preview"]["ranged"], true, "{snap}");
+        assert_eq!(snap["preview"]["working"], true, "{snap}");
+        assert_eq!(snap["orders"], json!([]), "{snap}");
+    }
+    w.call(1, json!({ "m": "pump" }));
     let snap = w.snapshot(1);
+    assert_eq!(snap["preview"]["working"], false, "{snap}");
     assert!(
         snap["preview"]["forecast"].is_object(),
         "{}",
         snap["preview"]
     );
+    let snap = w.press(1, "confirm");
+    assert_eq!(snap["orders"][0]["type"], "RangedAttack", "{snap}");
 }
 
 /// A phone holds no game online, so the report must come from the finished view the host sends.
@@ -887,7 +931,7 @@ fn a_guest_declares_war_and_attacks_through_the_host() {
     assert!(prompt["blocked"].is_null(), "{prompt}");
     assert_eq!(prompt["confirm"], "Declare War and attack", "{prompt}");
     assert!(prompt["forecast"].is_object(), "{prompt}");
-    let snap = w.play(1, json!({ "m": "unit_order", "do": "declare_war" }));
+    let snap = w.press(1, "declare_war");
     let orders = snap["orders"].to_string();
     assert!(orders.contains("DeclareWar"), "{orders}");
     assert!(orders.contains("MoveUnit"), "{orders}");
@@ -982,7 +1026,7 @@ fn an_order_the_host_refuses_leaves_the_guests_plan() {
     let mut w = staged_online(false, |state| spear = no_gold_to_upgrade(state));
     w.play(1, json!({ "m": "select_unit", "unit": spear.0 }));
     // The phone cannot check the Gold itself: the order goes, the host refuses it, and it leaves the plan.
-    let snap = w.play(1, json!({ "m": "unit_order", "do": "upgrade" }));
+    let snap = w.press(1, "upgrade");
     assert!(
         snap["orders"].to_string().contains("UpgradeUnit"),
         "{}",
@@ -1089,7 +1133,7 @@ fn an_answer_lost_in_a_drop_never_pairs_with_the_next_orders() {
     let session = w.phones[1].online.session().expect("a game on screen");
     for request in [
         json!({ "m": "select_unit", "unit": other.0 }),
-        json!({ "m": "unit_order", "do": "disband" }),
+        json!({ "m": "unit_order", "unit": other.0, "do": "disband", "on": true }),
     ] {
         session.call(&request.to_string()).unwrap();
     }
@@ -1103,7 +1147,7 @@ fn an_answer_lost_in_a_drop_never_pairs_with_the_next_orders() {
     let kept = w.snapshot(1)["orders"].clone();
     assert_eq!(kept.as_array().unwrap().len(), 1, "{kept}");
     w.play(1, json!({ "m": "select_unit", "unit": spear.0 }));
-    w.play(1, json!({ "m": "unit_order", "do": "upgrade" }));
+    w.press(1, "upgrade");
     assert_eq!(w.snapshot(1)["orders"].as_array().unwrap().len(), 2);
     // Back again, the host's refusal is matched with the new list: only the refused order leaves.
     w.wait(3000.0);
@@ -1195,7 +1239,7 @@ fn a_guests_campaign_acts_at_ready_and_keeps_an_explicit_order() {
     assert_eq!(w.snapshot(1)["campaigns"][0]["units"], 2);
     // The player holds one member back: its order stands, and only the other marches with the campaign.
     w.play(1, json!({ "m": "select_unit", "unit": own.0 }));
-    let snap = w.play(1, json!({ "m": "skip" }));
+    let snap = w.press(1, "skip");
     let plan = snap["orders"].clone();
 
     let snap = w.play(1, json!({ "m": "end_turn" }));
@@ -1216,7 +1260,7 @@ fn a_guests_campaign_acts_at_ready_and_keeps_an_explicit_order() {
     assert_eq!(acts(&sent, member).len(), 1, "{sent:?}");
 
     // Keep planning takes the campaign's orders back; Ready adds them again, once.
-    let snap = w.play(1, json!({ "m": "end_turn" }));
+    let snap = w.play(1, json!({ "m": "end_turn", "ready": false }));
     assert_eq!(snap["online"]["ready"], false, "{}", snap["online"]);
     assert_eq!(
         serde_json::to_value(w.orders_sent[&1].clone()).unwrap(),
@@ -1258,7 +1302,7 @@ fn a_guest_who_relaunches_while_ready_keeps_its_campaign() {
     let (own, member) = (soldiers[0], soldiers[1]);
     // One member is held back by hand, and the guest goes Ready.
     w.play(1, json!({ "m": "select_unit", "unit": own.0 }));
-    let plan = w.play(1, json!({ "m": "skip" }))["orders"].clone();
+    let plan = w.press(1, "skip")["orders"].clone();
     w.play(1, json!({ "m": "end_turn" }));
     let sent = w.orders_sent[&1].clone();
     assert_eq!(acts(&sent, member).len(), 1, "{sent:?}");
@@ -1427,7 +1471,7 @@ fn a_guests_unit_page_says_what_an_upgrade_needs() {
         spear = spawn_unit(state, GUEST, UnitKind::Spearman, Hex::from_offset(10, 6));
     });
     w.play(1, json!({ "m": "select_unit", "unit": spear.0 }));
-    let snap = w.play(1, json!({ "m": "unit_order", "do": "page" }));
+    let snap = w.press(1, "page");
     // The phone cannot ask the core, so the page reads the missing technology from the view.
     let why = snap["unit_page"]["upgrade"]["why"].as_str();
     assert!(why.is_some_and(|w| w == "Needs Mathematics."), "{why:?}");
@@ -1548,7 +1592,10 @@ fn a_guest_names_a_veteran_promotes_an_aircraft_and_disbands_another() {
         json!({ "m": "promote_aircraft", "plane": fighter.0, "perk": perk }),
     );
     assert!(snap["notice"].is_null(), "{}", snap["notice"]);
-    let snap = w.play(1, json!({ "m": "disband_aircraft", "plane": bomber.0 }));
+    let snap = w.play(
+        1,
+        json!({ "m": "disband_aircraft", "plane": bomber.0, "on": true }),
+    );
     assert!(snap["notice"].is_null(), "{}", snap["notice"]);
     assert_eq!(
         snap["air_page"]["disband"]["on"], true,
@@ -1563,9 +1610,9 @@ fn a_guest_names_a_veteran_promotes_an_aircraft_and_disbands_another() {
     for kind in ["RenameUnit", "PromoteUnit", "DisbandUnit"] {
         assert!(orders.contains(kind), "{kind} in {orders}");
     }
-    // Each has its row in the list of queued orders, with its ×.
+    // Each has its row in This turn, with its ×.
     w.play(1, json!({ "m": "deselect" }));
-    let rows = w.play(1, json!({ "m": "open_queued" }))["economy"]["queued"]["rows"].clone();
+    let rows = w.play(1, json!({ "m": "open_this_turn" }))["turn_list"]["page"]["orders"].clone();
     let lines: Vec<&str> = rows
         .as_array()
         .unwrap()
@@ -1591,7 +1638,7 @@ fn a_guest_names_a_veteran_promotes_an_aircraft_and_disbands_another() {
     assert_eq!(page["perks"][0]["chosen_now"], false, "{page}");
     assert_eq!(page["perks"].as_array().unwrap().len(), 1);
     w.play(1, json!({ "m": "select_unit", "unit": vet.0 }));
-    let page = w.play(1, json!({ "m": "unit_order", "do": "page" }))["unit_page"].clone();
+    let page = w.press(1, "page")["unit_page"].clone();
     assert_eq!(page["name"], "The Iron Wall", "{page}");
 }
 
@@ -1604,7 +1651,7 @@ fn a_guests_keshig_aims_its_ranged_attack_through_the_host() {
         spawn_unit(state, FOE, UnitKind::Spearman, Hex::from_offset(8, 6));
     });
     w.play(1, json!({ "m": "select_unit", "unit": keshig.0 }));
-    let snap = w.play(1, json!({ "m": "unit_order", "do": "aim" }));
+    let snap = w.press(1, "aim");
     assert_eq!(snap["preview"]["ranged"], true, "{}", snap["preview"]);
     // The host answers the forecast.
     let snap = w.snapshot(1);
