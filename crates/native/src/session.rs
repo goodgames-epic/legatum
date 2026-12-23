@@ -83,9 +83,9 @@ pub fn marks(handle: u32) -> Option<(u64, Marks)> {
     MARKS.with(|m| m.borrow().get(&handle).map(|(v, m, _)| (*v, m.clone())))
 }
 
-/// What the player has in hand in game `handle`, if a session plays it: its version is the marks'.
+/// What the player has in hand in game `handle`, with the marks drawn on its units, if a session plays it: its version is the marks'.
 pub fn focus(handle: u32) -> Option<Focus> {
-    MARKS.with(|m| m.borrow().get(&handle).map(|(.., f)| *f))
+    MARKS.with(|m| m.borrow().get(&handle).map(|(.., f)| f.clone()))
 }
 
 /// One request from the native screens (`{"m": "tap", "hex": {"q": 3, "r": 4}}`).
@@ -595,6 +595,9 @@ pub struct ForecastSummary {
     /// The web's warning lines, in its words (`attackerRisk`, `cityStrikeWarning`).
     pub risk: Option<String>,
     pub strike: Option<String>,
+    /// The Walls' share of the damage dealt (for the map's target tag).
+    #[serde(skip)]
+    pub walls: i32,
 }
 
 #[derive(Debug, Serialize)]
@@ -2524,10 +2527,20 @@ impl ClientSession {
             ..Default::default()
         };
         // An aircraft's order is drawn from its base (`air.rs`).
-        let turn =
-            legatum_client::marks::turn_marks(&self.view, &self.plan.orders, &pointer, |o| {
-                legatum_client::air::air_order_line(&self.view, o)
-            });
+        // An order that will fail draws no line, and its unit's badge says so.
+        let errors: Vec<usize> = self
+            .validate(&self.plan.orders)
+            .unwrap_or_default()
+            .iter()
+            .map(|e| e.index)
+            .collect();
+        let turn = legatum_client::marks::turn_marks_with(
+            &self.view,
+            &self.plan.orders,
+            &errors,
+            &pointer,
+            |o| legatum_client::air::air_order_line(&self.view, o),
+        );
         let unit = self.selected_unit();
         let advisor = self
             .advice_now()
@@ -2548,8 +2561,38 @@ impl ClientSession {
                 self.lens
                     .marks(&self.view, unit.map(|u| u.id), &self.plan.orders)
             },
-            ..Marks::of_turn(turn)
+            ..Marks::of_turn(turn.with_tags(self.target_tags()))
         }
+    }
+
+    /// The phone's target tags (`map/targetTags.ts` `unitTags`): on each target the selected unit can hit, nearest
+    /// first, the expected result of the attack as the forecast strip counts it. A game played online asks its host
+    /// for each forecast, so it shows none yet.
+    fn target_tags(&self) -> Vec<legatum_client::marks::TargetTag> {
+        let Some(u) = self.selected_unit().filter(|_| self.online.is_none()) else {
+            return Vec::new();
+        };
+        legatum_client::marks::land_targets(&self.view, u)
+            .into_iter()
+            .filter_map(|(to, ranged)| {
+                let mode = if ranged { "Ranged" } else { "Melee" };
+                let answer = self
+                    .with_game(|g| g.forecast_json(self.me, u.id.0, to.q, to.r, mode))
+                    .ok()?;
+                let f = serde_json::from_str::<Option<BattleForecast>>(&answer)
+                    .ok()
+                    .flatten()?;
+                let s = forecast_summary(&self.view, u, to, &f);
+                Some(legatum_client::marks::target_tag(
+                    to,
+                    &f,
+                    s.win_chance,
+                    s.loss_chance,
+                    s.expected_damage_to_defender + s.walls,
+                    s.walls,
+                ))
+            })
+            .collect()
     }
 
     /// Publish the marks for the map, bumping their version if they changed.
@@ -2564,7 +2607,9 @@ impl ClientSession {
                 Some(Selection::City(id)) => Some(id),
                 _ => None,
             },
-            ..Focus::TOUCH
+            // The orders' badges, the strength cue and the target tags are drawn on the units.
+            touch: true,
+            ..Focus::of_marks(&marks)
         };
         MARKS.with(|m| {
             let mut all = m.borrow_mut();
@@ -3844,6 +3889,7 @@ fn forecast_summary(
         city_fire: fire.map_or(0, |fire| fire.fire),
         risk,
         strike,
+        walls: own_walls,
     }
 }
 

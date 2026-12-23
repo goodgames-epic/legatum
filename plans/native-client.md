@@ -60,8 +60,9 @@ Each phase ships on its own and is tested before the next starts.
 - Still to port from the web map: wonders' name labels (Georgia, not shipped), the Yam Relay Station's rhumb lines
   and badge (names keep clear of it on the web) and Sakoku's palisade, Egypt's Royal Tomb (its three stages and the
   finished painting; `app-dist.sh` must then also copy `construction/goal-*`); on units and banners, the selection
-  mark's banner lift (the mark itself, reach, routes and pending orders are 2a PR 3's), previews, siege rings and bars, veteran name
-  ribbons, the strength cue, occupation padlocks, Rome's Colonia and Egypt's tomb seals; yields; and
+  mark's banner lift (the mark itself, reach, routes and pending orders are 2a PR 3's), previews, veteran name
+  ribbons, Rome's Colonia and Egypt's tomb seals; yields; the siege ring's breathing (it is drawn still, as under
+  reduced motion); and
   animation other than a turn's fights (below): plain moves, idle life and the map's other moments.
 - Tested against the web's own painting in headless Chromium: `crates/render/tests/terrain.rs` holds per-block
   colours of web-painted chunks; a chunk passes at mean difference ≤ 1 of 255 and no block over 8.
@@ -372,15 +373,13 @@ War. It queues through the diplomacy path (`war_declaration`, `queue_diplomacy`)
 the attack goes with it only when War starts this turn. A captured city's page has a Raze row, asked first (above
 Defence when taken this turn; none for an original capital). Every refusal is the core's (`validate`), and exploring
 units take their `explore_step` at End turn. Follow-ups: the web's painted orb icons (`app/src/assets/icons/*.svg`)
-in place of the SF Symbols ink glyphs (iOS 15 cannot draw SVG; they need converting to PDF or PNG assets), and the
-web's target tags with damage on the map for a ranged unit.
-
-Not yet (unit orders, UI review of #2360):
+in place of the SF Symbols ink glyphs (iOS 15 cannot draw SVG; they need converting to PDF or PNG assets).
 - A queued Upgrade, Siege, Disband, Pillage, Heal, Explore or Auto-fire has a row over the turn button
   (`economy.rs::unit_trace`): a tap selects the unit, its × cancels the order; so do a promotion and a name
-  (`veteran_trace`). A mark on
-  the unit's counter needs the pieces layer: the overlay (`crates/render/src/overlay.rs`) draws under the units, so a
-  mark there would be hidden.
+  (`veteran_trace`). The unit's counter also wears the web's order badge (#2618,
+  `legatum_client::marks::order_marks`; none for a promotion or a name, as on the web).
+
+Not yet (unit orders, UI review of #2360):
 - Spec §4 parity: an occupation-locked unit's tray (the web's lock line and its one order), Promote as a filled orb
   when a promotion waits, the doomed unit's Upgrade as its filled orb, and Disband offered first while bankrupt.
 
@@ -564,7 +563,8 @@ Not yet (map tools):
 - Tapping a tile under Settle for why it scores as it does (the web's site card).
 - Ping and a teammate's pings (only with a human teammate, in online games).
 - The city alarm's plate and capture forecast (`app/src/mobile/pages/race/AlarmPlate.tsx`), the HUD's alarm chip and
-  This turn's alarm row: the native screens ring the city on the world map and badge its button only.
+  This turn's alarm row: the native screens ring the city on the world map, badge its button and draw it alarmed on
+  the game map (#2618); no words there say how long it holds.
 - The amber approach ring beside the gilt goal ring and orange empires: check its hue in the next minimap pass.
 - An in-context check of the overlay (Settle washes, badges) over painted terrain, once composite screenshots exist.
 
@@ -667,6 +667,14 @@ As built:
   each running campaign shows as an arrow (below). The iPhone shares the order lines (`legatum_client::air::air_order_line`)
   and rings each campaign's target (`campaigns::campaign_targets`); the web's rings and picker tiles come from `air::{air_overlay, picker_tiles}`, and the
   iPhone keeps its own `air_marks`.
+- It draws the turn's marks on the units and banners (#2618), worked out in `legatum_client::marks` for the iPhone
+  too: each own unit's order badge (`pendingMarksFor`, a failing order's included), the ▲/▼ strength cue on the
+  enemies the selected military unit could attack, the phone's target tags (the page works them out from the
+  forecasts and hands them to the worker; the iPhone's session from its own; an online game on the iPhone shows none yet), the selected unit's queued shot as an
+  outline on its target (the ordinary map outlines it only in ranged mode, with every other target), lines to the other units' standing destinations and none for an order that will fail, the
+  padlock of a unit held in place, and a city under attack drawn alarmed (wide bar, ring, crossed-swords badge; at
+  both zooms). A banner faded over a unit keeps its bar and alarm at least 78% opaque: they are pieces of their own.
+  The target tags go over the marks above the pieces (next).
 - Marks over the pieces (#2671). The renderer has a second overlay layer drawn after the units and banners and before
   the fights (`Overlay::top`, `MapRenderer::set_top_mesh` and `set_top_sprites`): the hovered improvement or placement
   tile, the confirm mark, the Gold prices, queued purchases, the strike and recon reticles and, on the web, the open air
@@ -698,9 +706,8 @@ Not yet:
   ring; it should take the nearest clear spot along the ring.
 - Hover cards do not yet keep clear of lit picker tiles.
 - On the phone, banners are faded before the first touch and whole after it: the touch focus arms late.
-- A hovered rebase city off the screen gets no plate at its edge; buying a tile does not dim beyond the map's edge. A
-  campaign's members still draw their own order lines. Rebase targets and air order lines do not yet leave out orders
-  the engine refused.
+- A hovered rebase city off the screen gets no plate at its edge; buying a tile does not dim beyond the map's edge.
+  Rebase targets and the web Rust map's strike and recon reticles do not yet leave out orders the engine refused.
 - From the UI and advisor reviews of #2614, before the default flips:
   - The selected-unit panel is shorter on the Rust map, so Auto-explore and Sleep are pushed below its scroll.
   - The advisor's ring can land on a touch or hover card (`Advisor.tsx` finds the map by `closest('[data-game-map]')`,
@@ -712,15 +719,17 @@ Not yet:
   yet open the way for the preview.
 - Animation (the iPhone's combat and capture effects, #2381, are not played here yet); the minimap, the lens buttons
   and the compass rose.
-- A faded banner fades as one picture: the ordinary map keeps a besieged city's health bar at least 78% opaque.
-- What the native map also lacks: the marks listed as still to port under Phase 1c (a city under attack shows no
-  alarm).
-- What the ordinary map draws for a selected unit that this one does not yet: the ▲/▼ strength marks and the −N pills
-  on enemies, a queued shot's outline on its target tile and the order badge on the shooter, ranged mode's wash on
-  the tiles it can shoot, the pips at a route's Shift stops, the mark on a tile no route reaches, the route's risk mark,
-  and the faded route and red cue of a unit city fire will destroy.
-- Order lines: no line yet to another unit's standing destination (`goto`), and an order that will fail still draws
-  one; the ordinary map does the reverse on both.
+- What the native map also lacks: the marks still to port under Phase 1c.
+- What the ordinary map draws for a selected unit that this one does not yet: ranged mode's wash on the tiles it can
+  shoot, the pips at a route's Shift stops, the mark on a tile no route reaches, the route's risk mark, and the faded
+  route and red cue of a unit city fire will destroy. The target tags keep clear of city banners but not yet of the
+  phone shell's floating chrome (`tagKeepOut`).
+- The selection ring is not lifted with a unit drawn raised behind a banner: the token rises, its ring stays on the
+  tile (UI review of #2619).
+- The siege ring is drawn still, as the ordinary map draws it under reduced motion; its breathing must be ported
+  before the Rust map becomes the default.
+- Zoomed out, a besieged city's siege badge covers the first letter of its name, on both maps (art review of #2619):
+  fix them together.
 - Names and resource medallions are painted into the chunks, so between two chunk levels they shrink a little (at zoom
   1.8 a medallion is three quarters of the TypeScript map's size). The TypeScript map keeps their size at every zoom.
 - The opening view is centred on the whole window; the TypeScript map allows for the panels around it.
