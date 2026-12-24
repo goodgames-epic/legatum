@@ -214,7 +214,7 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
 
   return (
     <aside ref={panelRef} className="report" data-dismissible="report" data-overlay-slot={embedded ? undefined : 'story-report'} aria-label="Turn report" data-report-turn={report.turn} onKeyDown={(e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      if (e.key === 'Escape' && !e.repeat) { e.preventDefault(); e.stopPropagation(); close(); }
     }}>
       <div className={`report-head${embedded ? ' compact' : ''}`}>
         <div className="report-head-main">
