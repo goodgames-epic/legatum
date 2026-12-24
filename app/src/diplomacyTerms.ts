@@ -304,13 +304,13 @@ export function goToNextAnswer() {
 
 /** Your queued answer to a call to arms, as its line names it. */
 export const queuedCallText = (joining: boolean, call: WarCall, view: PlayerView): string =>
-  joining ? `Join the war on ${withThe(empireTitle(view, call.target))}` : 'Decline the call to arms';
+  `${joining ? 'Join' : 'Decline'} the war on ${withThe(empireTitle(view, call.target))}`;
 
 /** Answer a call to arms: Join or Decline, confirmed over the map with Undo like an offer. */
 export function respondToCall(call: WarCall, action: DiplomaticAction, forecastView: PlayerView): void {
   const joining = action.order.type === 'RespondToProposal' && action.order.accept;
   const ally = withThe(empireTitle(forecastView, call.ally)), target = withThe(empireTitle(forecastView, call.target));
-  const done = answerDecision(joining ? `Joining ${possessiveName(ally)} war on ${target}` : `Declined ${possessiveName(ally)} call to arms against ${target}`,
+  const done = answerDecision(joining ? `Joining ${possessiveName(ally)} war on ${target}` : `Declined the war on ${target}`,
     (orders) => queueDiplomacy(orders, action.order, forecastView), call.ally);
   if (done) goToNextAnswer();
 }
