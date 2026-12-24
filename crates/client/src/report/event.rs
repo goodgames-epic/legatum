@@ -250,7 +250,7 @@ impl Ctx<'_> {
         } else if b == self.own_team() {
             format!("with {}", self.empire(a))
         } else {
-            format!("between {} and {}", self.empire(a), self.empire(b))
+            format!("between {}", both(&self.empire(a), &self.empire(b)))
         }
     }
 
@@ -2225,7 +2225,7 @@ pub fn event_line(ctx: &Ctx, i: usize, e: &Event) -> Option<ReportLine> {
             let subject = if own {
                 ctx.own_subject().into()
             } else {
-                ctx.empire(*team)
+                cap(&ctx.empire(*team))
             };
             line(
                 Victory,
@@ -2253,7 +2253,7 @@ pub fn event_line(ctx: &Ctx, i: usize, e: &Event) -> Option<ReportLine> {
             let whose = if own {
                 "Your".into()
             } else {
-                possessive_of(&ctx.empire(*team))
+                cap(&possessive_of(&ctx.empire(*team)))
             };
             line(
                 Victory,
@@ -2274,8 +2274,8 @@ pub fn event_line(ctx: &Ctx, i: usize, e: &Event) -> Option<ReportLine> {
                 (true, "You") => "You win".into(),
                 (true, team) => format!("{team} wins"),
                 (false, _) => {
-                    let name = ctx.empire(*team);
-                    format!("{name} {}", verb_for(&name, "win"))
+                    let verb = verb_for(&ctx.empire_label(*team), "win");
+                    format!("{} {verb}", cap(&ctx.empire(*team)))
                 }
             };
             line(Victory, format!("{subject}{}", victory_suffix(reason)))
@@ -2514,12 +2514,22 @@ fn shortage_line(
         .tone(ctx.tone_for(player, false))
 }
 
+/// Two sides of a war or treaty: a team of two ("the Mongols and Rome") takes a comma before the other side.
+fn both(a: &str, b: &str) -> String {
+    let comma = if a.contains(" and ") || b.contains(" and ") {
+        ","
+    } else {
+        ""
+    };
+    format!("{a}{comma} and {b}")
+}
+
 /// A diplomacy event: treaties and offers are named by the empires involved, never by their ids.
 fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
     let own = ctx.own_team();
     let dip = |teams: &[TeamId], text: String| {
         let players: Vec<PlayerId> = teams.iter().flat_map(|t| ctx.team_players(*t)).collect();
-        line(Category::Diplomacy, text).players(players)
+        line(Category::Diplomacy, cap(&text)).players(players)
     };
     let bad_if = |bad: bool| if bad { Tone::Bad } else { Tone::Neutral };
     Some(match e {
@@ -2629,7 +2639,7 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
                 &[*by, *with],
                 format!(
                     "{} broke the Alliance {pair} early · {cost} Gold · turn {effective_turn}",
-                    ctx.who(*player)
+                    with_the(&ctx.who(*player))
                 ),
             )
             .weight(2)
@@ -2699,17 +2709,15 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
                     if t.state == RelationState::Alliance && t.between(*team, *ally))
             });
             if new_ally && enemy == own {
-                let subject =
-                    if plural_people(&joiner) && !joiner.contains(" & ") && !joiner.contains(" · ")
-                    {
-                        format!("The {joiner}")
-                    } else {
-                        joiner
-                    };
+                let their = if plural_name(&ctx.empire_label(*ally)) {
+                    "their"
+                } else {
+                    "its"
+                };
                 return Some(
                     dip(
                         &[r.a, r.b],
-                        format!("{subject} allied with {friend} and joined its war against you"),
+                        format!("{joiner} allied with {friend} and joined {their} war against you"),
                     )
                     .weight(2)
                     .tone(Tone::Bad),
@@ -2755,7 +2763,7 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
             let text = if call.team == own {
                 format!(
                     "{ally} {} you to arms against {target}",
-                    verb_for(&ally, "call")
+                    verb_for(&ctx.empire_label(call.ally), "call")
                 )
             } else if call.ally == own {
                 format!("You called {team} to arms against {target}")
@@ -2814,9 +2822,8 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
         Event::PeaceEstablished { relation: r } => dip(
             &[r.a, r.b],
             format!(
-                "Peace: {} and {} · begins turn {}",
-                ctx.side(r.a),
-                ctx.side(r.b),
+                "Peace: {} · begins turn {}",
+                both(&ctx.side(r.a), &ctx.side(r.b)),
                 r.effective_turn
             ),
         )
@@ -2831,7 +2838,7 @@ fn diplomacy_line(ctx: &Ctx, e: &Event) -> Option<ReportLine> {
             } else {
                 ctx.empire(p.from)
             };
-            let s = if ours || p.to == own || plural_name(&from) {
+            let s = if ours || p.to == own || plural_name(&ctx.empire_label(p.from)) {
                 ""
             } else {
                 "s"
@@ -2934,7 +2941,7 @@ fn offer(ctx: &Ctx, p: &PeaceProposal) -> String {
     offer_from(ctx, p)
 }
 
-/// An offer still waiting for its answer: "Peace offer from Mongols".
+/// An offer still waiting for its answer: "Peace offer from the Mongols".
 fn offer_from(ctx: &Ctx, p: &PeaceProposal) -> String {
     let own = ctx.own_team();
     let sides = if p.to == own {
@@ -2959,9 +2966,8 @@ fn peace_war(ctx: &Ctx, p: &PeaceProposal) -> Option<String> {
         format!("your war with {}", ctx.empire(p.from))
     } else {
         format!(
-            "the war between {} and {}",
-            ctx.empire(p.from),
-            ctx.empire(p.to)
+            "the war between {}",
+            both(&ctx.empire(p.from), &ctx.empire(p.to))
         )
     })
 }
@@ -2986,7 +2992,7 @@ fn war_text(ctx: &Ctx, r: &Relation) -> (String, Tone) {
     let turn = ctx
         .before
         .map_or(ctx.after.turn.wrapping_sub(1), |v| v.turn);
-    let sides = format!("War: {} and {}", ctx.side(r.a), ctx.side(r.b));
+    let sides = format!("War: {}", both(&ctx.side(r.a), &ctx.side(r.b)));
     if r.effective_turn != turn {
         let tone = if on_us { Tone::Bad } else { Tone::Neutral };
         return (format!("{sides} · begins turn {}", r.effective_turn), tone);
@@ -3417,5 +3423,44 @@ mod tests {
         let met = told(vec![TeamId(1)]);
         assert!(met.starts_with("Egypt's Royal Tomb is gone: "), "{met}");
         assert!(met.ends_with("Egypt may build another"), "{met}");
+    }
+
+    #[test]
+    fn a_team_of_two_is_kept_apart_from_the_other_side() {
+        assert_eq!(super::both("you", "the Celts"), "you and the Celts");
+        assert_eq!(
+            super::both("the Mongols and Rome", "Sparta"),
+            "the Mongols and Rome, and Sparta"
+        );
+    }
+
+    /// "the Celts" inside a sentence, "The Celts" at its start, and the verb still plural (TS `formatEventLine`).
+    #[test]
+    fn diplomacy_and_victory_lines_say_the_before_a_people() {
+        let state = game_with(
+            &[0, 1, 2],
+            &[Faction::Switzerland, Faction::Celts, Faction::Inca],
+            RelationState::Peace,
+        );
+        let mut view = player_view(&state, PlayerId(0));
+        view.diplomacy.met = vec![TeamId(1), TeamId(2)];
+        let line = |event: serde_json::Value| {
+            let events = serde_json::from_value::<Vec<_>>(serde_json::json!([event])).unwrap();
+            format_events(None, &view, &events).remove(0).text
+        };
+        let war = serde_json::json!({
+            "a": 0, "b": 1, "state": "War", "effective_turn": 90, "guarantee_until": 0,
+            "version": 1, "security": null, "war_id": 1, "declarers": [1]
+        });
+        assert_eq!(
+            line(serde_json::json!({ "type": "WarDeclared", "relation": war })),
+            "War: you and the Celts · begins turn 90"
+        );
+        let hold = serde_json::json!({
+            "type": "VictoryHoldBroken", "team": 2, "vp": 9, "target": 10, "turns_held": 1
+        });
+        assert!(line(hold).starts_with("The Inca's hold on 10 VP"));
+        let won = line(serde_json::json!({ "type": "GameWon", "team": 1, "reason": "" }));
+        assert!(won.starts_with("The Celts win"), "{won}");
     }
 }
