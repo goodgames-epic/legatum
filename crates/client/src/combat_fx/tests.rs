@@ -267,7 +267,7 @@ fn a_damage_figure_goes_when_the_next_fight_takes_the_stage() {
 }
 
 #[test]
-fn skipping_starts_every_waiting_fight_and_frees_the_camera() {
+fn skipping_starts_every_waiting_fight_and_frees_the_camera_after_them() {
     let (events, view, ids) = three_fights();
     let plan = build_combat_plan(&events, Some(&view), &view, true).unwrap();
     let first = &plan.queue.as_ref().unwrap().beats[0];
@@ -289,6 +289,15 @@ fn skipping_starts_every_waiting_fight_and_frees_the_camera() {
     assert!(launch(&skipped) < launch(&plan));
     assert_eq!(skipped.shots.len(), plan.shots.len(), "no fight is dropped");
     assert_eq!((skipped.beat(t + 1.0), skipped.queue_end()), (None, t));
+    assert_eq!(plan.camera_free(), plan.queue_end());
+    let blows = skipped.shots.iter().map(|s| s.launch + s.flight);
+    let last = blows
+        .chain(skipped.clashes.iter().map(|c| c.t))
+        .fold(t, f64::max);
+    assert!(
+        last > t && skipped.camera_free() >= last,
+        "the map stays until they have played"
+    );
     assert!(skipped.skipped_at(t).is_none());
 }
 
