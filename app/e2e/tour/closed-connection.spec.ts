@@ -1,5 +1,6 @@
 // Screen tour, an online game whose connection is over (nothing retries): the banner says why, with
-// Rejoin and Leave, beside the reconnecting banner it replaces. Staged in the store, render only.
+// Rejoin and Leave, beside the reconnecting banner it replaces. On phones, every banner also stands clear of an open
+// sheet and of a full page's controls. Staged in the store, render only.
 // Run alone with `npx playwright test e2e/tour/closed-connection`.
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures';
@@ -8,11 +9,11 @@ import { improvementCity } from '../../src/test/improvementsFixture';
 import { MSG_TOO_MANY_WINDOWS, type ConnState } from '../../src/remote';
 import { SIZES, loadFixture, shot, type GameWindow } from './helpers';
 
-const stage = (page: Page, conn: ConnState, closedReason: string | null, error: string | null) => page.evaluate(({ conn, closedReason, error }) => {
+const stage = (page: Page, conn: ConnState, closedReason: string | null, error: string | null, rejected = false) => page.evaluate(({ conn, closedReason, error, rejected }) => {
   const store = (window as unknown as GameWindow).legatum, s = store.getState();
   const client = s.client!.kind === 'remote' ? s.client : Object.create(s.client!, { kind: { value: 'remote' } }) as typeof s.client;
-  store.setState({ client, error, net: { status: { is_local: false, seats: [] } as unknown as NonNullable<typeof s.net>['status'], mySeat: s.seat, seats: [], conn, closedReason } });
-}, { conn, closedReason, error });
+  store.setState({ client, error, net: { status: { is_local: rejected, seats: [] } as unknown as NonNullable<typeof s.net>['status'], mySeat: s.seat, seats: [], conn, closedReason, credentialRejected: rejected } });
+}, { conn, closedReason, error, rejected });
 
 for (const size of [...SIZES, { name: '390x664', width: 390, height: 664 }, { name: '320x568', width: 320, height: 568 }, { name: '667x375', width: 667, height: 375 }]) test.describe(`closed connection ${size.name}`, () => {
   const phone = size.width < 700;
@@ -62,5 +63,68 @@ for (const size of [...SIZES, { name: '390x664', width: 390, height: 664 }, { na
       const lines = (await sheet.locator('.m-sheet-body').boundingBox())!;
       expect(lines.height).toBeGreaterThanOrEqual(100);
     }
+  });
+  test('each banner button holds its words, and a phone page starts below the banner', async ({ page }) => {
+    test.setTimeout(120_000);
+    await loadFixture(page, coreFixture(improvementCity({ improved: true })), 12);
+    const banner = page.locator('.conn-banner');
+    for (const [name, conn, reason, rejected] of [
+      ['reconnecting', 'reconnecting', null, false], ['taken', 'taken', null, false], ['rejected', 'open', null, true], ['closed', 'closed', MSG_TOO_MANY_WINDOWS, false],
+    ] as const) {
+      await stage(page, conn, reason, null, rejected);
+      await shot(page, size as (typeof SIZES)[number], `c05-${name}`);
+      for (const button of await banner.getByRole('button').all()) {
+        expect(await button.evaluate((el) => {
+          const words = document.createRange(), box = el.getBoundingClientRect();
+          words.selectNodeContents(el);
+          const text = words.getBoundingClientRect();
+          return text.left >= box.left && text.right <= box.right && text.top >= box.top && text.bottom <= box.bottom;
+        }), `${name}: "${await button.textContent()}" fits its button`).toBe(true);
+      }
+      if (conn === 'reconnecting') {
+        const [spinner, words] = await Promise.all(['.spinner', '.closed-why'].map(async (part) => (await banner.locator(part).boundingBox())!));
+        expect(words.x, 'the spinner stands beside the words').toBeGreaterThan(spinner.x + spinner.width - 1);
+      }
+      if (!phone) continue;
+      for (const [open, header, first] of [['vpExpanded', '.m-vr-nav', '.m-vr-body'], ['techOpen', '.m-rp-nav', '.m-rp-eras']] as const) {
+        await page.evaluate((key) => (window as unknown as GameWindow).legatum.setState({ [key]: true }), open);
+        await expect(page.locator(first)).toBeVisible();
+        // Research names technologies in buttons, which the text guard reads as "Needs , ,": no shot of it.
+        if (open === 'vpExpanded') await shot(page, size as (typeof SIZES)[number], `c06-${name}-race`);
+        const [nav, bar, body] = await Promise.all([page.locator(header), banner, page.locator(first)].map(async (l) => (await l.boundingBox())!));
+        expect(bar.y, `${name} banner starts below the header (${open})`).toBeGreaterThanOrEqual(nav.y + nav.height);
+        expect(bar.y + bar.height, `${name} banner ends above the page (${open})`).toBeLessThanOrEqual(body.y);
+        const list = (await page.locator(open === 'techOpen' ? '.m-rp-body' : '.m-vr-body').boundingBox())!;
+        expect(list.height, `the page keeps room to read (${name}, ${open})`).toBeGreaterThanOrEqual(100);
+        await page.evaluate((key) => (window as unknown as GameWindow).legatum.setState({ [key]: false }), open);
+        await expect(page.locator(first)).toBeHidden();
+      }
+      // The empire page and the war plate have no header row: their body starts below the banner too.
+      for (const open of ['empire', 'war'] as const) {
+        await page.evaluate((open) => (window as unknown as GameWindow).legatum.setState((s) => {
+          const view = s.views![s.seat], team = view.standings.find((t) => t.team !== view.team)!.team;
+          return open === 'empire' ? { diplomacyOpen: true, diplomacyTeam: team } : { diplomacyTakeover: { mode: 'war' as const, team } };
+        }), open);
+        const contents = page.locator('.m-ep-body');
+        await expect(contents).toBeVisible();
+        await shot(page, size as (typeof SIZES)[number], `c07-${name}-${open}`);
+        const [bar, below, title] = await Promise.all([banner, contents, contents.locator('h1')].map(async (l) => (await l.boundingBox())!));
+        if (open === 'empire') {
+          const back = (await page.getByTestId('empire-back').boundingBox())!;
+          expect(bar.y, `${name} banner clears the back button`).toBeGreaterThanOrEqual(back.y + back.height);
+        }
+        expect(bar.y + bar.height, `${name} banner ends above the page (${open})`).toBeLessThanOrEqual(below.y);
+        expect(title.y + title.height, `the title shows without scrolling (${name}, ${open})`).toBeLessThanOrEqual(below.y + below.height);
+        await page.evaluate(() => (window as unknown as GameWindow).legatum.setState({ diplomacyOpen: false, diplomacyTeam: null, diplomacyTakeover: null }));
+        await expect(contents).toBeHidden();
+      }
+    }
+    if (!phone) return;
+    // Settings is a modal dialog, which covers the banner: it leaves no empty space for it.
+    await page.getByRole('button', { name: /^Menu/ }).click();
+    await page.getByTestId('menu-settings').click();
+    const settings = page.getByTestId('settings-page');
+    const [nav, body] = await Promise.all(['.m-nav', '.m-page-body'].map(async (part) => (await settings.locator(part).boundingBox())!));
+    expect(Math.abs(body.y - nav.y - nav.height)).toBeLessThan(2);
   });
 });
