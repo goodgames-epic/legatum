@@ -293,7 +293,13 @@ it('a captured city is a major card with what you gain; a lost city is a sober l
   const [gain] = map([taken]);
   expect(gain).toMatchObject({ tier: 'major', title: city.name, effect: `Captured from ${empireOfPlayer(view, rival.id)}`, kicker: 'A city taken', at: city.pos });
   expect(gain.loss).toBeUndefined();
-  expect(gain.details[0]).toBe(`Population ${city.population}.`);
+  expect(gain.details.join(' ')).not.toMatch(/Population|resistance/);
+  // Resistance is in the effect, which every window shows; the detail lines are hidden on short windows and phones.
+  const resisting = structuredClone(view);
+  resisting.cities.find((c) => c.id === city.id)!.detail!.resistance = 3;
+  const [held] = momentsForTurn([taken], 0, view, resisting);
+  expect(held.effect).toBe(`Captured from ${empireOfPlayer(view, rival.id)} · Makes\u00a0nothing\u00a0for\u00a03\u00a0turns`);
+  expect(held.details).toContain('It is in resistance until then.');
   expect(soundHooksForMoments([gain], [taken])).toEqual({ cityCaptured: 'sting.major' });
   const lost: Event = { type: 'CityCaptured', city: city.id, from: 0, to: rival.id };
   const [loss] = map([lost]);
