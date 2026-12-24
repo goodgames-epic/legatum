@@ -144,8 +144,8 @@ function LeaderActions({ actions, view, forecastView, orders, team }: { actions:
       // A treaty that can't be offered now is left out: the "Not now" line above says why.
       return row && row.status !== 'unavailable' ? [[k, row] as const] : []; });
   return <>
-    {agree.length > 0 && <section className="leader-agree" aria-label={`What ${name} would agree to now`} data-testid="leader-agree">
-      <h4 className="diplomacy-section">What {name} would agree to now</h4>
+    {agree.length > 0 && <section className="leader-agree" aria-label={`What ${withThe(name)} would agree to now`} data-testid="leader-agree">
+      <h4 className="diplomacy-section">What {withThe(name)} would agree to now</h4>
       <ul className="leader-agree-list">
         {agree.map(([k, row]) => <li key={k} style={{ display: 'contents' }}>
           <span className="leader-agree-kind"><TreatyEmblem kind={k} size={16} />{treatyLabel(k)}</span>
@@ -155,7 +155,7 @@ function LeaderActions({ actions, view, forecastView, orders, team }: { actions:
     </section>}
     <div className="leader-actions">
       <button type="button" className="btn primary leader-deal" data-testid="make-deal" disabled={!kind || view.finished} onClick={() => openDeal(kind, null)}>Make a deal</button>
-      {!kind && !view.finished && <p className="muted" data-testid="make-deal-why">No agreement can be offered to {name} right now.</p>}
+      {!kind && !view.finished && <p className="muted" data-testid="make-deal-why">No agreement can be offered to {withThe(name)} right now.</p>}
       {gift && <button type="button" className="btn" aria-expanded={giving} data-testid="give-gold-open" onClick={() => setGiving((g) => !g)}>Give Gold</button>}
       {gift && giving && <RivalGift view={view} team={team} orders={orders} />}
       {endings.map(one)}
@@ -448,7 +448,7 @@ function SentOffer({ p, view, forecastView, orders }: { p: PeaceProposal; view: 
     <div className="sent-top">
       {lead && <PortraitRoundel faction={lead.faction} size={44} />}
       <div className="sent-top-text">
-        <strong className="empire-line"><EmpireMark view={view} team={ours ? p.to : other} size={22} />{scope ? `${ours ? 'Offered' : 'Agreed to'} ${scope.title}` : ours ? `${offerLabel(p)} offered to ${empireTitle(view, p.to)}` : `You agreed to ${offerLabel(p)} with ${empireTitle(view, other)}`}</strong>
+        <strong className="empire-line"><EmpireMark view={view} team={ours ? p.to : other} size={22} />{scope ? `${ours ? 'Offered' : 'Agreed to'} ${scope.title}` : ours ? `${offerLabel(p)} offered to ${withThe(empireTitle(view, p.to))}` : `You agreed to ${offerLabel(p)} with ${withThe(empireTitle(view, other))}`}</strong>
         {scope && <p className="offer-scope">{[scope.reason, 'Both teams must agree.'].filter(Boolean).join(' ')}</p>}
         <p>{ours ? `Awaiting their answer by turn ${p.respond_by}.` : `Waiting for the others by turn ${p.respond_by}.`}{waiting.length > 1 || (!ours && waiting.length) ? ` Still to agree: ${names(view, waiting)}.` : ''}{gold && ` ${gold}`}</p>
       </div>
@@ -621,7 +621,7 @@ export function DiplomacyPanel() {
                 {recentOfferOutcomes(view, reportHistory, seat, s.team).map((o) => <p className={`offer-outcome ${o.kind}`} data-testid="offer-outcome" key={`${o.turn}-${o.text}`}>{o.text}{o.why && <><br />{o.why}</>}</p>)}
                 {/* Public record: an empire that broke an alliance, and how long its victim refuses it. */}
                 {betrayalsBy(view, s.team).filter((b) => isTeamAlive(view, b.against)).map((b) => <p className="betrayal-line" key={`${b.against}-${b.turn}`}>
-                  Broke an Alliance on turn {b.turn}: {b.against === view.team ? 'your team' : empireTitle(view, b.against)} won't ally until turn {b.until}
+                  Broke an Alliance on turn {b.turn}: {b.against === view.team ? 'your team' : withThe(empireTitle(view, b.against))} won't ally until turn {b.until}
                 </p>)}
               </li>;
             })}
@@ -702,7 +702,7 @@ export function DiplomacyPanel() {
                 </p>;
               })}
               {/* An empire you haven't met: say so once; its Alliance offer shows disabled. */}
-              {unmet && <p className="diplomacy-blocked-reason">{notMetText(unmet.blocked_reason!, empireTitle(view, team))}</p>}
+              {unmet && <p className="diplomacy-blocked-reason">{notMetText(unmet.blocked_reason!, withThe(empireTitle(view, team)))}</p>}
             </div>
             <div className="diplo-actions-ledger">
               <Unavailable actions={teamActions.filter((a) => a.blocked_reason && !blockedByContact(a) && a.order.type === 'ProposeTreaty')} view={view} team={team} />
@@ -739,7 +739,7 @@ function DiplomaticReply({ view, reply }: { view: PlayerView; reply: NonNullable
   const { proposal: p, accepted } = reply;
   const reason = replyReason(reply), score = replyScore(reply);
   return <article className="diplomacy-item">
-    <strong><Icon name={accepted ? 'ui-check' : 'ui-cross'} size={12} className={`ui-mark ${accepted ? 'pos' : 'neg'}`} /> {teamName(view, p.to)} {accepted ? 'accepted' : 'declined'} {p.from === view.team ? 'your' : possessiveName(teamName(view, p.from))} {treatyName(p)} offer · turn {reply.effective_turn}</strong>
+    <strong><Icon name={accepted ? 'ui-check' : 'ui-cross'} size={12} className={`ui-mark ${accepted ? 'pos' : 'neg'}`} /> {upperFirst(withThe(teamName(view, p.to)))} {accepted ? 'accepted' : 'declined'} {p.from === view.team ? 'your' : possessiveName(withThe(teamName(view, p.from)))} {treatyName(p)} offer · turn {reply.effective_turn}</strong>
     {reason && <p>{reason}</p>}
     {score && <details><summary aria-label={`How they decided: ${teamName(view, p.to)}, turn ${reply.effective_turn}`}>How they decided</summary>
       <BreakdownTable b={score.table} signedLabels={score.table.parts.map(([label]) => label)} />
