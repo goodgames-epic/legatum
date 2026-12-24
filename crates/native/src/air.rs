@@ -903,7 +903,18 @@ impl ClientSession {
                     )
                 };
                 let title = self.air.target.map_or_else(
-                    || "Tap a target to strike".to_string(),
+                    || {
+                        if legatum_client::air::can_strike(
+                            &self.view,
+                            &hostile,
+                            &peaceful,
+                            &self.plan.orders,
+                        ) {
+                            "Tap a target to strike".to_string()
+                        } else {
+                            "No target to strike this turn".to_string()
+                        }
+                    },
                     |at| {
                         let words = legatum_client::air::target_words(&self.view, at);
                         let mut c = words.chars();
@@ -1629,6 +1640,32 @@ mod tests {
             page.targets.into_iter().map(|t| t.result).collect()
         };
         assert!(results(&w).iter().all(|r| r == "Can't declare War now"));
+        // Nothing here can be struck, so the aim bar doesn't ask for a tap.
+        let aim_title = |w: &mut World| {
+            call(
+                &mut w.session,
+                json!({"m": "aim_air", "plane": w.bomber.0, "aim": "strike"}),
+            )
+            .air_aim
+            .unwrap()
+            .title
+        };
+        assert_eq!(aim_title(&mut w), "No target to strike this turn");
+        // A Peace guarantee says when it ends: `guarantee_until` is the first turn War can be declared.
+        for r in &mut w.session.view.diplomacy.relations {
+            r.guarantee_until = turn + 6;
+        }
+        call(
+            &mut w.session,
+            json!({"m": "open_air", "plane": w.bomber.0}),
+        );
+        assert!(hint(&w).ends_with(&format!(
+            " within reach, but at Peace: you can't declare War before turn {}.",
+            turn + 6
+        )));
+        for r in &mut w.session.view.diplomacy.relations {
+            r.guarantee_until = 0;
+        }
 
         // An ally is allied, not at Peace, and its rows say the strike waits a turn.
         for a in &mut w.session.view.diplomacy.actions {
@@ -1647,10 +1684,7 @@ mod tests {
                 .all(|r| r == "Declare War, strike next turn")
         );
         let target = w.session.air_page().unwrap().targets[0].at;
-        call(
-            &mut w.session,
-            json!({"m": "aim_air", "plane": w.bomber.0, "aim": "strike"}),
-        );
+        assert_eq!(aim_title(&mut w), "Tap a target to strike");
         w.session.air_tap(target).unwrap();
         assert_eq!(
             w.session.notice.as_deref(),
