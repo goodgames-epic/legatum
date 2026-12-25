@@ -352,7 +352,7 @@
     },
     {
      "k": "p",
-     "t": "Settlers start at 70 Production and cost 50 more for each additional city or Settler you currently have, so losing cities or Settlers lowers the cost again. Every Spartan Settler, the first included, costs 50% more. A city needs at least 2 population to choose, queue, continue or buy a Settler. The Settler uses up 1 population when it is done. The first growth, from population 1 to 2, costs 65 Food. If a city building a Settler falls below 2 population, its progress is kept and the city asks for a new build. Escort your Settlers, because enemy military units can capture them. New cities must be at least four tiles from every existing city, allies’ cities included. India can found them three tiles apart."
+     "t": "Settlers start at 70 Production and cost 50 more for each additional city or Settler you currently have, so losing cities or Settlers lowers the cost again. Every Spartan Settler, the first included, costs 50% more. A city needs at least 2 population to choose, queue, continue or buy a Settler. The Settler uses up 1 population when it is done. The first growth, from population 1 to 2, costs 65 Food. If a city building a Settler falls below 2 population, its progress is kept and the city asks for a new build. Escort your Settlers, because enemy military units can capture them. New cities must be at least five tiles from every existing city, allies’ cities included. India can found them four tiles apart. In this version each further Settler also costs 25 Production more than in the standard rules."
     },
     {
      "k": "p",
@@ -365,6 +365,10 @@
     {
      "k": "p",
      "t": "**City upkeep.** Up to 5 cities cost no upkeep. With more, every city you own costs 1 Gold a turn for each city past 5, up to a maximum of 5 Gold per city (at 10 or more cities). At 6 cities, each costs 1 Gold (6 in all). At 7, each costs 2 (14 in all). From 10 cities on, each city costs 5 Gold (50 at 10 cities, +5 for each city after). An Indian city with a Revenue Office pays no city upkeep, but still counts toward the city total. Code of Laws makes one more city free."
+    },
+    {
+     "k": "p",
+     "t": "**This version: fewer, stronger cities.** City upkeep is 50% higher and keeps rising up to 10 Gold per city (at 15 or more cities). An empire of up to 5 cities gets +10% Production and Science in every city. The city's yield breakdown shows both."
     },
     {
      "k": "h",
