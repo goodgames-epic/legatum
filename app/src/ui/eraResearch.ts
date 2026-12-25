@@ -15,6 +15,9 @@ export function researchCatalog(r: ResearchView): TechOption[] {
   return r.catalog.filter((t) => !skipped.has(t.tech));
 }
 
+/** Every technology this faction researches is known: nothing is left to choose. */
+export const allResearched = (r: ResearchView): boolean => researchCatalog(r).every((t) => r.known.includes(t.tech));
+
 // ---- Queue forecast --------------------------------------------------------------------------
 
 export interface QueueSlot {
