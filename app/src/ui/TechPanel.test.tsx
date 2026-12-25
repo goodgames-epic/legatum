@@ -232,3 +232,21 @@ it('activating + via keyboard restores focus to the persistent card so next Tab 
   act(() => { researchNow.focus(); researchNow.click(); });
   expect(queue()).toEqual([b, a]);
 });
+it('someone only watching is told whose research it is, and the page never says "your" (#2459)', async () => {
+  const v = await game(); render(createElement(TechPanel));
+  const title = () => container.querySelector('h2')!.textContent;
+  expect(title()).toBe('Research');
+  expect(container.textContent).toContain('Your era');
+  const none = structuredClone(v);
+  none.economy.science_per_turn.total = 0;
+  act(() => useGame.setState((s) => ({ views: [none], observer: { ...s.observer, active: true, perspective: 'god' } })));
+  expect(title()).toBe("India's research");
+  expect(container.textContent).toContain('No Science income.');
+  // The page's own words; a technology's rule keeps its wording ("in your territory").
+  for (const part of ['.modal-head', '.tree-toolbar', '.tree-inspector', '.modal-foot']) expect(container.querySelector(part)!.textContent).not.toMatch(/\byour?\b/i);
+  // With every technology known, neither do the choices for half the Science.
+  const all = structuredClone(none);
+  all.research.known = all.research.catalog.map((o) => o.tech);
+  act(() => useGame.setState({ views: [all] }));
+  expect(container.querySelector('.science-conversion')!.outerHTML).not.toMatch(/\byour?\b/i);
+});

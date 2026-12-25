@@ -96,3 +96,23 @@ it('Clear goal drops the goal and asks for a technology again; a spectator has n
   act(() => { useGame.setState({ views: [{ ...view, finished: true, research: { ...view.research, queue: [], current: null, goal: null } }] }); });
   expect(document.querySelector('.m-rp-now-card')!.textContent).toMatch(/NothingViewing only$/);
 });
+
+it('someone only watching is told whose research it is, and the page never says "your" (#2459)', () => {
+  const page = () => document.querySelector('[data-testid="research-page"]')!;
+  render(<ResearchPage />);
+  expect(page().getAttribute('aria-label')).toBe('Research');
+  const none = structuredClone(view);
+  none.economy.science_per_turn.total = 0;
+  act(() => { useGame.setState((s) => ({ orders: [[]], views: [none], observer: { ...s.observer, active: true, perspective: 'god' } })); });
+  expect(page().getAttribute('aria-label')).toBe("Athens' research");
+  expect(page().querySelector('h1')!.textContent).toBe("Athens' research");
+  expect(page().querySelector('[aria-current="true"]')!.getAttribute('aria-label')).toMatch(/, current era$/);
+  expect(page().textContent).toContain('No Science income.');
+  // The page's own words; a technology's rule keeps its wording ("to your team").
+  for (const part of ['.m-rp-nav', '.m-rp-now', '.m-rp-dock']) expect(page().querySelector(part)!.textContent).not.toMatch(/\byour?\b/i);
+  // With every technology known, neither do the choices for half the Science.
+  const all = structuredClone(none);
+  all.research.known = all.research.catalog.map((o) => o.tech);
+  act(() => { useGame.setState({ views: [all] }); });
+  expect(page().querySelector('[aria-label="After the last technology"]')!.outerHTML).not.toMatch(/\byour?\b/i);
+});
