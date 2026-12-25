@@ -20,6 +20,7 @@ mod unlocks;
 pub use reveals::Seen;
 pub use strips::strips;
 
+use legatum_client::deals::thousands;
 use legatum_client::diplomacy::{
     RaceTeam, empire_name, final_race, is_score_game, plural_name, verb_for,
 };
@@ -1521,7 +1522,11 @@ pub fn end_moment(view: &PlayerView, won: Option<&str>) -> Moment {
                 let short = if winner_vp > vp && counted {
                     let gap = winner_vp - vp;
                     if score_game {
-                        format!(", {gap} short of their score")
+                        format!(
+                            ", {} {} short",
+                            thousands(gap as i32),
+                            if gap == 1 { "point" } else { "points" }
+                        )
                     } else {
                         format!(", {gap} VP short")
                     }
@@ -2331,6 +2336,22 @@ mod tests {
         let end = end_moment(&view, None);
         assert!(
             end.lines.iter().any(|l| l.contains(" finished 3rd, ")),
+            "{end:?}"
+        );
+        assert!(
+            end.lines
+                .iter()
+                .any(|l| l.ends_with(", 1,300 points short.")),
+            "{end:?}"
+        );
+        // One point is singular.
+        let winners = view.players.iter_mut().filter(|p| p.team == winner);
+        for (i, p) in winners.enumerate() {
+            p.score = vec![(ScorePart::Cities, 1, if i == 0 { 501 } else { 0 })];
+        }
+        let end = end_moment(&view, None);
+        assert!(
+            end.lines.iter().any(|l| l.ends_with(", 1 point short.")),
             "{end:?}"
         );
         view.standings.iter_mut().for_each(|s| s.vp = 0);
