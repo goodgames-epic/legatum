@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { BreakdownTable } from './bits';
 import { TechPanel } from './TechPanel';
 import { useGame } from '../store';
 import { FixtureClient } from '../test/fixtureEngine';
@@ -192,7 +193,27 @@ it('retains all three Science conversions and their forecasts after the final te
   expect(options[1].textContent).toContain('+5 Food per turn');
   click(options[2]); expect(orders()).toContainEqual({ type: 'SetScienceConversion', to: 'Production' });
   act(() => useGame.setState({ observer: { ...useGame.getState().observer, active: true } }));
-  expect(options.every((b) => b.disabled)).toBe(true);
+  // Someone who can't choose (only watching, or after the game) has no buttons: a line says what the Science becomes.
+  const line = () => container.querySelector('.science-conversion p')!.textContent;
+  expect(container.querySelector('[data-conversion]')).toBeNull();
+  expect(line()).toBe('Every technology is known. Half the Science becomes 5 Production per turn.');
+  act(() => useGame.setState({ observer: { ...useGame.getState().observer, active: false }, views: [{ ...v, finished: true }] }));
+  expect(container.querySelector('[data-conversion]')).toBeNull();
+  expect(line()).toBe('Every technology is known. Half your Science becomes 5 Production per turn.');
+});
+it('Science is written with a thousands separator, in the head and on a technology (#2459)', async () => {
+  const v = await game();
+  v.economy.science_per_turn = { ...v.economy.science_per_turn, total: 1234 }; v.research.progress = 5678;
+  const far = v.research.catalog.find((t) => t.cost.total >= 1000)!;
+  render(createElement(TechPanel));
+  expect(container.querySelector('.research-head-main')!.textContent).toContain('1,234 Science per turn · 5,678 Science stored');
+  select(far.tech);
+  expect(container.querySelector('.tree-inspector')!.textContent).toContain(`${far.cost.total.toLocaleString('en-US')} Science`);
+  expect(container.querySelector('.tree-inspector .bd-total')!.textContent).toBe(`Total Science${far.cost.total.toLocaleString('en-US')}`);
+});
+it('every row of a breakdown groups thousands, signed ones too (#2459)', () => {
+  render(createElement(BreakdownTable, { b: { total: 2400, parts: [['Listed', 4600], ['Bonus', 1200], ['Discount', -3400]] } }));
+  expect([...container.querySelectorAll('.bd-row')].map((r) => r.lastElementChild!.textContent)).toEqual(['4,600', '+1,200', '−3,400', '2,400']);
 });
 it('Escape closes the takeover and restores keyboard opener focus', async () => {
   await game(); const opener = document.body.appendChild(document.createElement('button')); opener.focus();
