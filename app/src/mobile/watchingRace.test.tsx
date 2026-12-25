@@ -59,6 +59,16 @@ it('the race pill is the leader alone', () => {
   expect(pill.querySelector('.m-sep')).toBeNull();
 });
 
+it('God view shows no single empire\'s Gold in the top row; one empire\'s view does', () => {
+  act(() => root.render(<Hud menu={null} />));
+  expect(host.querySelector('.m-top .m-treasury')).toBeNull();
+  act(() => useGame.setState((s) => ({ observer: { ...s.observer, perspective: 0 } })));
+  expect(host.querySelector('.m-top .m-treasury')).not.toBeNull();
+  // An eliminated player watching on in God view: the same.
+  act(() => useGame.setState((s) => ({ observer: { ...s.observer, active: false }, spectator: { ...s.spectator, unlocked: true, perspective: 'god' } })));
+  expect(host.querySelector('.m-top .m-treasury')).toBeNull();
+});
+
 it('a watched Blitz game: the pill is the best score and its empire, and the race never says "your score"', () => {
   const s = RULES.blitz.score, best = view.standings[1]!.team;
   const blitz: PlayerView = { ...view, turn_limit: 40, players: view.players.map((p) => {
