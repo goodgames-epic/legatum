@@ -211,16 +211,45 @@ for (const size of [...SIZES, { name: '390x664', width: 390, height: 664 }, { na
       selection: null, ready: s.ready.map((r, i) => i === s.seat || r),
       net: { ...s.net!, turnSecondsLeft: 75, seats: [{ seat: 1, player: -1, name: 'Ben', connected: true, ready: false, orders: 0 }] as unknown as NonNullable<typeof s.net>['seats'] },
     })));
+    // Not ready, with decisions left: the next one can still be opened while the app reconnects, but Ready can't be given.
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
+    await stage(page, 'reconnecting', null, null);
+    await expect(block).toBeEnabled();
+    const anyway = page.locator(desk ? '.d-anyway' : '.ready-anyway');
     if (!phone) {
-      // Not ready, with decisions left: neither turn button looks armed or names a key.
-      await stage(page, 'reconnecting', null, null);
-      const anyway = page.locator(desk ? '.d-anyway' : '.ready-anyway');
-      for (const button of [block, anyway]) {
-        await expect(button).toBeDisabled();
-        await expect(button.locator('.kbd')).toHaveCount(0);
-      }
-      await shot(page, size as (typeof SIZES)[number], `c14-planning-reconnecting${desk ? '-desk' : ''}`);
+      await expect(anyway).toBeDisabled();
+      await expect(anyway.locator('.kbd')).toHaveCount(0);
     }
+    await shot(page, size as (typeof SIZES)[number], `c14-planning-reconnecting${desk ? '-desk' : ''}`);
+    if (desk) {
+      // The rail's list starts with the turn timer: the banner stands clear of it.
+      await page.evaluate(() => (window as unknown as GameWindow).legatum.setState((s) => ({ net: { ...s.net!, turnSecondsLeft: 75 } })));
+      await page.getByTestId('desk-this-turn').click();
+      const clearOfRail = async (name: string) => {
+        const [bar, rail] = await Promise.all([page.locator('.conn-banner'), page.getByTestId('desk-rail')].map(async (l) => (await l.boundingBox())!));
+        expect(bar.x, `${name} banner is on screen`).toBeGreaterThanOrEqual(0);
+        expect(bar.x + bar.width, `${name} banner ends beside the rail`).toBeLessThanOrEqual(rail.x);
+        await shot(page, size as (typeof SIZES)[number], `c15-rail-${name}-desk`);
+      };
+      await clearOfRail('reconnecting');
+      await stage(page, 'closed', MSG_TOO_MANY_WINDOWS, null);
+      await clearOfRail('closed');
+      // Another player away, with an AI playing for them: the longest of that banner's lines.
+      await stage(page, 'open', null, null);
+      await page.evaluate(() => (window as unknown as GameWindow).legatum.setState((s) => {
+        const view = s.views![s.seat], other = view.players.find((p) => p.id !== view.me)!;
+        return { net: { ...s.net!, seats: [{ seat: 1, player: other.id, name: 'Ben', faction: other.faction, connected: false, reserved: true, stand_in: true, ready: false, orders: 0 }] as unknown as NonNullable<typeof s.net>['seats'] } };
+      }));
+      await expect(page.getByTestId('away-banner')).toBeVisible();
+      await clearOfRail('away');
+      await page.keyboard.press('Escape');
+    }
+    // Over, the button is off and says so, and nothing else is offered: the banner has the way on.
+    await stage(page, 'closed', MSG_TOO_MANY_WINDOWS, null);
+    await expect(block).toBeDisabled();
+    await expect(block).toContainText('Disconnected');
+    if (!phone) await expect(anyway).toHaveCount(0);
+    await shot(page, size as (typeof SIZES)[number], `c16-planning-closed${desk ? '-desk' : ''}`);
     for (const [conn, word] of [['open', 'Waiting for'], ['reconnecting', 'Reconnecting'], ['taken', 'Seat taken'], ['closed', 'Disconnected']] as const) {
       await stage(page, conn, null, null);
       await ready();
