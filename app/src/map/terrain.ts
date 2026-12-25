@@ -581,7 +581,7 @@ export class TerrainCache {
       const isCity = (i: number) => cityAt.has(i);
       this.regions = regions;
       const terrainAt = (i: number) => view.tiles[i].explored ? view.tiles[i].terrain : null;
-      this.forest = treesReady() ? buildForest({ w: this.w, h: this.h, terrainAt, isCity }) : null;
+      this.forest = treesReady() ? buildForest({ w: this.w, h: this.h, terrainAt, isCity }, this.forest) : null;
     }
     if (land) {
       const prevRivers = this.rivers;
