@@ -2,7 +2,7 @@
 
 The game is a web app. This folder wraps the web build (`app/dist`) in a desktop app for Windows, macOS and Linux
 (Steam Deck) with [Electron](https://www.electronjs.org), so it can be downloaded from a store such as Steam and played
-with no connection. Like the iPhone shell (`mobile/`), it holds no game code: the same files the website serves,
+with no connection. Today it holds no game code of its own: the same files the website serves,
 with every cinematic packed in (`tools/release/app-dist.sh`), are copied into the app when it is built.
 
 - `main.cjs`: the window, served from `legatum://app/` (one fixed origin, so saves in localStorage and IndexedDB stay
@@ -33,3 +33,10 @@ npx electron-builder --dir           # an unpacked app in release/; LEGATUM_DESK
 ```
 
 `LEGATUM_WEB_ROOT` points the app at another build, and `LEGATUM_USER_DATA` keeps its saves in another folder.
+
+## Pinned build packages
+
+`overrides` in `package.json` replaces four packages electron-builder 26 uses while packaging (`tar`, `minimatch`,
+`plist`, `semver`) with versions that have no known vulnerabilities. None of them is in the finished app. `plist` 5 needs
+Node 22.12 or later. When moving to electron-builder 27, remove each override it no longer needs and check that
+`npm audit` stays clean (27.0.0-alpha.18 still pins the old `plist`).

@@ -3,8 +3,9 @@
 /* A grid item otherwise grows to its content (min-width: auto): a long title pushes its close button off a 320 px phone and widens the story card beside it. */
 .moment-lane > * { min-width: 0; }
 /* Where the leader ribbon shares this row, keep card controls above the sidebar (4); the fight strip's count and Skip
-   too, since an 8-empire ribbon reaches over the lane at 1000 px (UI review of #2119). */
-@media (min-width: 961px) { .moment-lane:where(:has(.moment-card, .fight-strip)) { z-index: 5; } }
+   too, since an 8-empire ribbon reaches over the lane at 1000 px (UI review of #2119) and at 900 px (#2428). */
+@media (min-width: 961px) { .moment-lane:where(:has(.moment-card)) { z-index: 5; } }
+@media (min-width: 700px) { .moment-lane:where(:has(.fight-strip)) { z-index: 5; } }
 .moment-card { isolation: isolate; position: relative; width: 100%; max-width: 440px; max-height: calc(100dvh - var(--story-top) - var(--moment-lane-drop, 0px) - 180px); display: flex; flex-direction: column; overflow: hidden; padding: 18px 22px 10px; color: var(--ink); background: var(--panel); border: 1px solid var(--frame); box-shadow: 0 5px 22px #0003; pointer-events: auto; animation: moment-arrive 240ms ease-out both; text-align: center; }
 .moment-card.major, .moment-card.legendary { border: 6px solid transparent; border-image: var(--frame-image); padding: 22px 26px 12px; }
 .moment-card.major { background: radial-gradient(ellipse at 50% 18%, #d4ad4930, transparent 65%), var(--panel); }
@@ -49,6 +50,8 @@
 .moment-dismiss { position: absolute; top: 0; right: 0; z-index: 2; min-width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--ink); font-size: 24px; cursor: pointer; }
 .moment-details { font: 12px/1.45 var(--sans); text-align: left; padding: 0 8px; color: var(--ink-2); }
 .moment-details p { margin: 4px 0; }
+/* A lone line (a taken city's "Buildings kept: Lyceum.") is centred like the card around it; several lines read as a list, from the left. */
+.moment-details:has(> p:only-child) { text-align: center; }
 .moment-more { pointer-events: auto; border: 1px solid var(--frame); color: var(--ink); background: var(--panel); padding: 6px 12px; min-height: 44px; font: 600 12px var(--sans); cursor: pointer; }
 .moment-more span { font-weight: 400; }
 .moment-card.partner { padding: 12px 16px 8px; }
@@ -71,7 +74,7 @@
 .moment-card.legendary .moment-effect { max-width: 520px; margin-inline: auto; }
 .moment-card.legendary .moment-lore { font-size: 22px; }
 [data-celebration-counter] { position: relative; }
-.celebrate-delta { position: absolute; z-index: 2; left: 50%; top: 100%; transform: translateX(-50%); white-space: nowrap; padding: 2px 5px; color: var(--good); background: var(--panel); border: 1px solid var(--accent); font: 700 14px/1.2 var(--sans); animation: counter-land 260ms 720ms ease-out both; pointer-events: none; }
+.celebrate-delta { position: absolute; z-index: 2; left: 50%; top: 100%; transform: translateX(-50%); white-space: nowrap; padding: 2px 5px; color: var(--good); background: var(--panel); border: 1px solid; font: 700 14px/1.2 var(--sans); animation: counter-land 260ms 720ms ease-out both; pointer-events: none; }
 .celebrate-delta.cost { color: var(--bad); }
 [data-celebration-counter]:has(.celebrate-delta:not(.reduced)) { animation: counter-pulse 320ms 720ms ease-out; }
 @keyframes moment-arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -101,6 +104,7 @@
   .moment-vignette { width: 56px; height: 56px; }
   .moment-heading:has(.moment-vignette) .moment-crest { margin-left: -18px; }
   .moment-heading h2, .moment-card.partner h2 { font-size: 19px; line-height: 1.1; text-align: left; }
+  .moment-card.losses-card h2 { font-size: 17px; }
   .moment-card.legendary h2 { font-size: 22px; }
   .moment-crest > .medallion { width: 32px !important; height: 32px !important; }
   .legendary .moment-crest > .medallion { width: 36px !important; height: 36px !important; }
@@ -117,8 +121,6 @@
 }
 
 .counter-flight-layer { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
-/* Keep the VP gain below the standing inside its own block; the next objective line stays clear. */
-.race-headline .celebrate-delta { position: static; display: inline-block; margin: 4px 0 0 35px; transform: none; }
 
 /* Tech unlock card (legatum-ui: finishing a tech must feel like an unlock). Centred over the map,
    outside the story lane's flow; the scrim never takes a click, so End Turn and the map stay live. */
@@ -241,6 +243,9 @@
   .moment-card .moment-vignette { width: 76px; height: 76px; }
   .moment-card .moment-heading:has(.moment-vignette) .moment-crest { margin-left: -26px; }
   .moment-card:not(.legendary) .moment-heading:has(.moment-vignette) h2 { font-size: 24px; }
+  /* A treaty's crests go above its title: beside it, the name broke mid-word and the last line was cut off. */
+  .moment-card .moment-heading:has(.moment-treaty) { flex-direction: column; gap: 6px; }
+  .moment-card .moment-heading:has(.moment-treaty) h2 { font-size: 22px; }
   .moment-card .moment-kicker { margin-bottom: 8px; }
   .legendary .moment-crest > .medallion.moment-emblem { width: 56px !important; height: 56px !important; }
   /* A legendary card is taller than the lane's cap on a 600px window: tighten it so the quote and both buttons show. */
@@ -289,10 +294,17 @@
 .moment-treaty-gold.gain b { color: var(--good); }
 .moment-treaty-gold.cost b { color: var(--bad); }
 @keyframes treaty-seal { from { opacity: 0; transform: scale(1.25); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
-@media (max-height: 700px) {
+/* Short or narrow windows. */
+@media (max-height: 700px), (max-width: 960px) {
   .moment-treaty .medallion { width: 30px !important; height: 30px !important; }
   .moment-treaty-gold { font-size: 15px; padding: 4px 8px; }
+  /* Its Gold and its upkeep share one frame, close under the effect: in two, the second was cut off. */
+  .moment-card .moment-heading:has(.moment-treaty) ~ .moment-effect { min-height: 0; margin-top: 4px; padding: 0 4px; }
+  .moment-treaty-terms { margin-top: 4px; padding: 3px 8px; border: 1px solid var(--rule-2); background: var(--panel-2); }
+  .moment-treaty-terms .moment-treaty-gold { margin: 0; padding: 0; border: 0; background: none; font-size: 15px; }
 }
+/* What an Alliance costs stays in view: its card may stand taller than the narrow lane's others. */
+@media (max-width: 960px) { .moment-card:has(.moment-treaty-terms) { max-height: min(260px, 45dvh); } }
 :where(.mobile-game) .moment-treaty .medallion { width: 30px !important; height: 30px !important; }
 :where(.mobile-game) .moment-treaty-gold { font-size: 15px; padding: 4px 8px; }
 
@@ -301,12 +313,14 @@
 .losses-card h2 { margin: 0 24px 6px; font-size: 20px; }
 .losses-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 12px; min-height: 0; overflow-y: auto; font: 13px/1.4 var(--sans); }
 .losses-list button.link { min-height: 32px; }
-/* Phone: one line, never a prose card over the map; it opens the turn report on This turn's sheet. */
-.losses-toast { pointer-events: auto; display: flex; align-items: center; width: 100%; max-width: 440px; height: 40px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--bad); border-left-width: 4px; box-shadow: 0 3px 12px #0003; }
-.losses-toast-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; background: transparent; color: var(--ink); font: 600 13px var(--sans); text-align: left; cursor: pointer; }
-.losses-toast-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Phone: one line in the shell's notices column (a third row of words only on the narrowest phones), never a prose card
+   over the map; it opens the turn report on This turn's sheet. */
+.losses-toast { pointer-events: auto; display: flex; align-items: center; width: 100%; max-width: 440px; min-height: 40px; box-sizing: border-box; background: var(--panel); border: 1px solid var(--bad); border-left-width: 4px; box-shadow: 0 3px 12px #0003; }
+.losses-toast-open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0; background: transparent; color: var(--ink); font: 600 13px var(--sans); text-align: left; cursor: pointer; }
+/* Two lines fit in 40 px and a third in 57, so who did it is not cut ("... from the Swiss · AI 2"). */
+.losses-toast-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; white-space: normal; line-height: 1.2; }
 .losses-toast-open .ui-mark { color: var(--bad); flex: none; }
-.losses-toast-x { flex: none; width: 40px; height: 100%; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
+.losses-toast-x { flex: none; width: 40px; align-self: stretch; border: 0; background: transparent; color: var(--ink); cursor: pointer; }
 /* Under a timed story card: one strip, title and its button, so nothing stacks off the bottom of the window. */
 .losses-strip { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; width: 100%; max-width: 440px; min-height: 40px; box-sizing: border-box; padding: 0 0 0 10px; background: var(--panel); border: 1px solid var(--bad); border-left-width: 4px; box-shadow: 0 3px 12px #0003; }
 .losses-strip .ui-mark { color: var(--bad); flex: none; }
@@ -315,14 +329,15 @@
 .losses-strip .losses-toast-x { order: 1; height: 40px; }
 .losses-strip .btn { order: 2; flex: none; min-height: 32px; margin: 0 0 8px 22px; padding: 2px 10px; font-size: 11px; }
 
-/* The engagement queue's playback strip (#2097): one line, what is hitting you, "n of m", Skip. */
+/* The engagement queue's playback strip (#2097): what is hitting you, "n of m", Skip. It wraps as needed; the phone stops at two lines. */
 .fight-strip { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(560px, 100%); min-height: 36px; box-sizing: border-box; padding: 2px 4px 2px 12px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--ink); box-shadow: 0 3px 12px #0003; font: 600 13px var(--sans); color: var(--ink); }
 .fight-strip.loss { border-left-color: var(--bad); }
-/* Up to two lines, what you lost first (`fightLabel`), so the loss is always read (UI re-review of #2119). */
-.fight-strip-what { flex: 1; min-width: 0; overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.3; padding: 2px 0; }
+/* What you lost first (`fightLabel`), on as many lines as it needs: at 1000 px the lane is narrow and two lines cut it. */
+.fight-strip-what { flex: 1; min-width: 0; line-height: 1.3; padding: 2px 0; }
 .fight-strip-count { flex: none; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted); }
 .fight-strip-skip { flex: none; min-height: 32px; }
 /* Phone: at least 40 px, growing to two lines for a long label. */
 .fight-strip.phone { width: 100%; max-width: 440px; min-height: 40px; align-items: stretch; gap: 6px; padding: 0 0 0 8px; }
 .fight-strip.phone .fight-strip-what, .fight-strip.phone .fight-strip-count { align-self: center; }
+.fight-strip.phone .fight-strip-what { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .fight-strip.phone .fight-strip-skip { min-height: 40px; border: 0; border-left: 1px solid var(--line); border-radius: 0; }

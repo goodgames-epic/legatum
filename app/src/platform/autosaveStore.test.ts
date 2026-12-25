@@ -39,6 +39,11 @@ it('keeps the latest turn and lists the older ones, newest first, with what the 
   expect((await listCampaignTurns('game-a')).map((r) => r.turn)).toEqual([3, 2, 1]);
 });
 
+it('lists turns whose saves are still being written, after several quick turns', async () => {
+  for (let turn = 1; turn <= 6; turn++) void writeAutosave(draft(turn));
+  expect((await listCampaignTurns('game-a')).map((r) => r.turn)).toEqual([6, 5, 4, 3, 2, 1]);
+});
+
 it('keeps ten turns of a game and drops the oldest: the newest two as text, the rest gzipped', async () => {
   for (let turn = 1; turn <= AUTOSAVE_SLOTS + 3; turn++) await writeAutosave(draft(turn));
   // Continue, the crash screen and older builds see the plain slots only.
@@ -184,4 +189,12 @@ it('keeps orders in the old storage when there is no database, and rejects when 
   expect(await readPendingOrders('game-a', 4)).toBe('[[2]]');
   local.failWrites = true;
   await expect(writePendingOrders({ campaign: 'game-a', turn: 5, text: '[[3]]' })).rejects.toThrow();
+});
+
+it('drops the later turns with the write itself, before anything is pruned', async () => {
+  for (const turn of [1, 2, 3, 4, 5, 6]) await writeAutosave(draft(turn));
+  const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementation(() => { throw new Error('closed'); });
+  await writeAutosave(draft(3)); // The tab closes before prune.
+  getAll.mockRestore();
+  expect((await listCampaignTurns('game-a')).map((r) => r.turn)).toEqual([3, 2, 1]);
 });

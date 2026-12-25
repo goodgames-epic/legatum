@@ -236,21 +236,41 @@ for (const size of SIZES) test.describe(`City tray at ${size.width}×${size.heig
     expect(await sideways(page, '[data-testid="city-page"]')).toEqual([]);
     // No boxed tables: rows, not grids of cells.
     await expect(sheet.locator('table')).toHaveCount(0);
-    // Every row and row button is a 44 px target or taller.
+    // Every row and row button is a 44 px target or taller, measured once the page has risen into place.
+    await sheet.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const short = await sheet.locator('.m-row, .m-qx').evaluateAll((els) => els.filter((e) => (e as HTMLElement).getBoundingClientRect().height > 0 && (e as HTMLElement).getBoundingClientRect().height < 44).map((e) => e.textContent?.slice(0, 30)));
     expect(short).toEqual([]);
+    // Each queue button takes taps only where it is drawn, also once the page has scrolled (its tap area moves with it).
+    const strays = await sheet.evaluate(async (root) => {
+      const buttons = [...root.querySelectorAll<HTMLElement>('.m-qx')];
+      let list: HTMLElement | null = buttons[0]?.parentElement ?? null;
+      while (list && !(/(auto|scroll)/.test(getComputedStyle(list).overflowY) && list.scrollHeight > list.clientHeight)) list = list.parentElement;
+      if (!list) return ['the city page does not scroll'];
+      const found: string[] = [];
+      for (const top of [0, 90]) {
+        list.scrollTop = top;
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        for (const b of buttons) {
+          const r = b.getBoundingClientRect();
+          for (let y = 0; y < innerHeight; y += 4) if ((y < r.top - 2 || y > r.bottom + 2) && b.contains(document.elementFromPoint(r.left + r.width / 2, y))) { found.push(`${b.getAttribute('aria-label')} at y ${y}, scrolled ${list.scrollTop}`); break; }
+        }
+      }
+      list.scrollTop = 0;
+      return found;
+    });
+    expect(strays).toEqual([]);
     await expect(sheet.getByTestId('city-defence')).toBeVisible();
     await expect(sheet.getByTestId('city-buildings')).toBeVisible();
 
     // Automate is a switch row.
     const automate = sheet.locator('[data-advisor-target="automate"]');
     await automate.scrollIntoViewIfNeeded();
-    const before = (await automate.getAttribute('aria-pressed')) === 'true';
+    const before = (await automate.getAttribute('aria-checked')) === 'true';
     await automate.tap();
-    await expect(automate).toHaveAttribute('aria-pressed', String(!before));
+    await expect(automate).toHaveAttribute('aria-checked', String(!before));
     expect((await cityState(page, id)).automation ?? null).toBe(before ? null : 'Economy');
     await automate.tap();
-    await expect(automate).toHaveAttribute('aria-pressed', String(before));
+    await expect(automate).toHaveAttribute('aria-checked', String(before));
 
     // A build row opens that build's detail in the tray.
     const row = sheet.locator('[data-advisor-build]:not([data-unavailable])').first();
@@ -268,6 +288,25 @@ for (const size of SIZES) test.describe(`City tray at ${size.width}×${size.heig
     await sheet.getByTestId('city-page-close').tap();
     await expect(sheet).toHaveCount(0);
     await expect(tray).toBeVisible();
+  });
+
+  test('a build with five figures keeps each inside its tile (#2522)', async ({ page }) => {
+    test.setTimeout(150_000);
+    await openLate(page);
+    await selectCity(page);
+    await page.locator('[data-testid="build-card"][data-item="u:Cavalry"]').tap();
+    const tiles = page.locator('.m-build-tiles .m-tile');
+    await expect(tiles).toHaveCount(5);
+    const spilled = await tiles.evaluateAll((els) => els.filter((el) => {
+      const box = el.getBoundingClientRect(), figure = el.querySelector('.m-tile-num')!.getBoundingClientRect(), row = el.parentElement!.getBoundingClientRect();
+      return figure.left < box.left || figure.right > box.right || box.right > row.right + 0.5;
+    }).map((el) => el.textContent));
+    expect(spilled).toEqual([]);
+    // A Settler's four share one line, at 320 px too.
+    await page.getByTestId('build-detail-back').tap();
+    await page.locator('[data-testid="build-card"][data-item="u:Settler"]').tap();
+    await expect(tiles).toHaveCount(4);
+    expect(new Set(await tiles.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)))).size).toBe(1);
   });
 
   test('with the advisor on, its ring follows a card the strip has scrolled away, and the tray stays within its height', async ({ page }) => {

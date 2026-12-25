@@ -15,12 +15,12 @@ export function rankWord(model: VpModel, row: VpRow): string | null {
 
 export type RaceItem =
   | { kind: 'team'; row: VpRow; lead: VpEmpire; rank: string | null;
-    /** What a tap opens: a met rival's empire page, your own score, or nothing (an unknown empire). */
+    /** What a tap opens: a met rival's empire page, your own score (any known empire's, for a watcher), or nothing (an unknown empire). */
     opens: 'empire' | 'ledger' | null }
   | { kind: 'fold'; count: number; target: number; teams: number[] };
 
 /** The race, best first: one item per team, with unmet rivals at 0 VP that share a target folded into one (unless foldUnmet is false, e.g. in score games). */
-export function raceItems(model: VpModel, opts: { foldUnmet?: boolean } = {}): RaceItem[] {
+export function raceItems(model: VpModel, opts: { foldUnmet?: boolean; watching?: boolean } = {}): RaceItem[] {
   const foldOf = opts.foldUnmet === false ? () => undefined : unmetFolds(model.rows);
   const out: RaceItem[] = [];
   for (const row of model.rows) {
@@ -31,7 +31,7 @@ export function raceItems(model: VpModel, opts: { foldUnmet?: boolean } = {}): R
       if (folded[0] === row) out.push({ kind: 'fold', count: folded.reduce((n, r) => n + r.members.length, 0), target: row.target, teams: folded.map((r) => r.team) });
       continue;
     }
-    out.push({ kind: 'team', row, lead, rank: rankWord(model, row), opens: row.isMine ? 'ledger' : row.unmet ? null : 'empire' });
+    out.push({ kind: 'team', row, lead, rank: rankWord(model, row), opens: row.unmet ? null : row.isMine || opts.watching ? 'ledger' : 'empire' });
   }
   return out;
 }
@@ -73,12 +73,16 @@ export function quickDealSections(rows: ReadonlyMap<TreatyKind, readonly TradeRo
   });
 }
 
-/** A price from your side in a few characters, and its tone: "+40" they pay you, "−80" you pay, "Free". */
-export function priceTag(row: TradeRow): { text: string; tone: 'gain' | 'cost' | 'free' | 'muted' } {
+/**
+ * A price from your side in a few characters, and its tone: "+40" they pay you, "−80" you pay, "Free". `gold` is the
+ * signed change to your Gold when there is one; an Alliance that only costs its upkeep is priced per turn, never "Free".
+ */
+export function priceTag(row: TradeRow): { text: string; tone: 'gain' | 'cost' | 'free' | 'muted'; gold?: number; perTurn?: boolean } {
   if ((row.status === 'willing' || row.status === 'unaffordable') && row.gold !== null) {
-    if (row.gold < 0) return { text: `+${-row.gold}`, tone: 'gain' };
+    if (row.gold < 0) return { text: `+${-row.gold}`, tone: 'gain', gold: -row.gold };
+    if (row.gold === 0 && row.upkeep) return { text: `−${row.upkeep} a turn`, tone: 'cost', gold: -row.upkeep, perTurn: true };
     if (row.gold === 0) return { text: 'Free', tone: 'free' };
-    return { text: `−${row.gold}`, tone: row.status === 'willing' ? 'cost' : 'muted' };
+    return row.status === 'willing' ? { text: `−${row.gold}`, tone: 'cost', gold: -row.gold } : { text: `−${row.gold}`, tone: 'muted' };
   }
   if (row.status === 'queued') return { text: 'Offered', tone: 'muted' };
   if (row.status === 'human') return { text: 'Ask', tone: 'muted' };

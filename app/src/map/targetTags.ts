@@ -3,7 +3,7 @@
 // the damage as a number and a mark (✕ destroyed, ▼ your unit is lost). An aircraft aiming a strike tags what it can
 // hit. The words and numbers come from the shared forecast model (forecastModel.ts), so a tag never disagrees with the
 // forecast strip a tap opens. Tags are worked out once per selection and order change, never per frame.
-import { aircraftAsUnit, spotsIn, strikeRange, hasUnlimitedAirRange } from '../airWing';
+import { aircraftAsUnit, airDefenceSpent, spotsIn, strikeRange, hasUnlimitedAirRange, teammateMayMeetDefence } from '../airWing';
 import { attacksInMelee } from '../data';
 import { atWar, queuedWarTeams, withQueuedWars } from '../diplomacy';
 import type { GameClient } from '../client';
@@ -24,15 +24,26 @@ export type AssaultForecast = (unit: number, at: Hex, mode: AttackMode, alongsid
 
 /** What every phone combat surface forecasts with (the tags, the air tray, its target list): this turn's queued surprise
  * wars count as War (#2099), in the core's forecast (`pendingWars`) and in the view the model and the target search read,
- * as the map's hover and the desktop cards do. Without it a target of a War declared this turn has no forecast. */
-export function warForecast(client: Pick<GameClient, 'forecast'> & Partial<Pick<GameClient, 'assault'>>, view: PlayerView, orders: readonly Order[]): { view: PlayerView; forecast: Forecast; assault?: AssaultForecast } {
+ * as the map's hover and the desktop cards do. Without it a target of a War declared this turn has no forecast.
+ * An aircraft's strike also counts your other strikes (`errors`: the refused orders, which don't count): one Air Defence
+ * stops only one of them (#2509). */
+export function warForecast(client: Pick<GameClient, 'forecast'> & Partial<Pick<GameClient, 'assault'>>, view: PlayerView, orders: readonly Order[], errors: readonly { index: number }[] = []): { view: PlayerView; forecast: Forecast; assault?: AssaultForecast } {
   const wars = queuedWarTeams(view, orders);
+  const accepted = orders.filter((_, index) => !errors.some((e) => e.index === index));
   const assault: AssaultForecast | undefined = client.assault
     ? (unit, at, mode, alongside, pending) => (wars.length > 0 ? client.assault!(view.me, unit, at, mode, alongside, pending, wars) : client.assault!(view.me, unit, at, mode, alongside, pending))
     : undefined;
   return {
     view: withQueuedWars(view, wars),
-    forecast: (unit, at, mode, pending) => (wars.length > 0 ? client.forecast(view.me, unit, at, mode, pending, wars) : client.forecast(view.me, unit, at, mode, pending)),
+    forecast: (unit, at, mode, pending) => {
+      const f = wars.length > 0 ? client.forecast(view.me, unit, at, mode, pending, wars) : client.forecast(view.me, unit, at, mode, pending);
+      if (!f?.air_defence) return f;
+      const teammate = teammateMayMeetDefence(view, unit, at) || undefined;
+      if (airDefenceSpent(view, accepted, unit, at)) return { ...f, air_defence: undefined, air_defence_spent: true, air_defence_teammate: teammate };
+      // The core still says what a strike that lands would do to a fallen city's people: a stopped one does nothing.
+      // A strike that may still get through keeps them aside (`landed`), for the list that says both outcomes (#2539).
+      return { ...f, bombard: undefined, spill: undefined, air_defence_teammate: teammate, landed: teammate && (f.bombard || f.spill) ? { bombard: f.bombard, spill: f.spill } : undefined };
+    },
     assault,
   };
 }
@@ -138,6 +149,16 @@ export function placeTags(tags: readonly { hex: Hex; w: number }[], at: (h: Hex)
   });
 }
 
+/** A mark's width and the space between it and the number, in px (the Rust map's `TAG_MARK_W` and `TAG_SPACE_W`). */
+const MARK_W = 9, MARK_GAP = 3.5;
+
+/** A tag's words apart from its marks. The map's lettering has no ▼ or ✕, so both are drawn as shapes: a font each
+ * system picks for itself would give them another size and weight on every device (#2637). */
+export function tagParts(t: Pick<TargetTag, 'text' | 'tone'>): { down: boolean; words: string; cross: boolean } {
+  const cross = t.text.endsWith('✕');
+  return { down: t.tone === 'loss', words: cross ? t.text.slice(0, -1).trimEnd() : t.text, cross };
+}
+
 /**
  * Draw each tag above its hex (above a city's banner): a small rounded slip, the number in 12 px bold. Damage is red, a
  * kill is ink with ✕, a fight your unit loses is paper with a red ▼, a strike an Air Defence stops is paper with ink. A
@@ -148,12 +169,16 @@ export function drawTargetTags(ctx: CanvasRenderingContext2D, tags: readonly Dra
   if (!tags.length) return;
   ctx.save();
   ctx.font = `700 12px ${font}`;
-  ctx.textAlign = 'center';
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
   const hgt = 20;
-  const texts = tags.map((t) => (t.tone === 'loss' ? `▼ ${t.text}` : t.text));
-  const widths = texts.map((text) => Math.ceil(ctx.measureText(text).width) + 12);
+  const parts = tags.map((t) => {
+    const p = tagParts(t), gap = p.words ? MARK_GAP : 0, words = p.words ? ctx.measureText(p.words).width : 0;
+    return { ...p, gap, wordsW: words, total: words + (Number(p.down) + Number(p.cross)) * (MARK_W + gap) };
+  });
+  const widths = parts.map((p) => Math.ceil(p.total) + 12);
   const spots = placeTags(tags.map((t, i) => ({ hex: t.hex, w: widths[i] })), at, hexPx, room, hgt);
   tags.forEach((t, i) => {
     const spot = spots[i], w = widths[i];
@@ -171,7 +196,30 @@ export function drawTargetTags(ctx: CanvasRenderingContext2D, tags: readonly Dra
     ctx.strokeStyle = t.tone === 'loss' ? ink.bad : t.tone === 'stopped' ? ink.ink : ink.paper;
     ctx.stroke();
     ctx.fillStyle = fg;
-    ctx.fillText(texts[i], x, y + 0.5);
+    const p = parts[i], my = y + 0.5;
+    let left = x - p.total / 2;
+    if (p.down) {
+      const cx = left + MARK_W / 2, s = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(cx - s, my - s * 0.8);
+      ctx.lineTo(cx + s, my - s * 0.8);
+      ctx.lineTo(cx, my + s);
+      ctx.closePath();
+      ctx.fill();
+      left += MARK_W + p.gap;
+    }
+    if (p.words) ctx.fillText(p.words, left, my);
+    if (p.cross) {
+      const cx = left + p.wordsW + p.gap + MARK_W / 2, s = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(cx - s, my - s);
+      ctx.lineTo(cx + s, my + s);
+      ctx.moveTo(cx + s, my - s);
+      ctx.lineTo(cx - s, my + s);
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = fg;
+      ctx.stroke();
+    }
   });
   ctx.restore();
 }

@@ -502,24 +502,29 @@ function planFor(events: Event[], before: PlayerView | null, after: PlayerView):
 // The engagement queue (#2097 Part 2; design review 2026-12-16, legatum-ui "Engagement queue"). Moves with no fight
 // and the fights of other teams play together as before; each engagement of the viewer's team (fights within
 // ENGAGEMENT_RADIUS of one another, or sharing a unit or city) then plays on its own beat, losses first, then in the
-// order they resolved. No fight is dropped: with many beats each one shortens, down to BEAT_FLOOR_MS, to fit
-// QUEUE_BUDGET_MS. A unit that falls in a later beat stands where it was, at its health then, until its beat.
+// order they resolved. No fight is dropped: with many beats each fight shortens, down to BEAT_FLOOR_MS after
+// its BEAT_LEAD_MS lead, to fit QUEUE_BUDGET_MS. A unit that falls in a later beat stands where it was, at its health then, until its beat.
 
 /** Fights this many hexes apart or closer are one engagement. */
 export const ENGAGEMENT_RADIUS = 2;
 /** The longest one beat holds the stage before the next starts (ms); a short fight moves on sooner. */
 export const BEAT_MAX_MS = 2500;
-/** The shortest a beat gets, however many there are. */
+/** The shortest a beat's fight gets after its lead, however many there are. */
 export const BEAT_FLOOR_MS = 600;
-/** The camera glides to a fight only when it lies outside this central share of the map's width and height. */
+/** Each beat opens with this much quiet (ms): the strip names the fight and the camera reaches it (`queueCamera.ts::GLIDE_MS`) before its first blow. */
+export const BEAT_LEAD_MS = 400;
+/** The camera glides to a fight only when it lies outside this central share of the map; its top edge is measured over the map below the fight strip. A fight inside it that a panel covers also brings the camera (`queueCamera.ts`). */
 export const QUEUE_SAFE_FRAME = 0.6;
+/** The least a damage figure shows once its blow has landed, when the next fight takes the stage (ms). */
+export const CUE_MIN_MS = 900;
 /** The whole queue's length when beats must shorten to fit (ms); past the floor it runs longer rather than drop a fight. */
 export const QUEUE_BUDGET_MS = 8000;
 
 /** One engagement of the viewer's team in the queue. */
 export interface FxBeat {
-  /** When it starts on the turn's clock: its own plan, shifted to start then. */
+  /** When it takes the stage on the turn's clock; its own plan starts `lead` ms later. */
   start: number;
+  lead: number;
   /** How long it holds the stage before the next one starts. */
   gap: number;
   /** Where to look (its first blow) and every tile it touches ("q,r"), for a replay. */
@@ -553,12 +558,20 @@ function decisiveMs(p: CombatPlan): number {
     ...p.captures.map((c) => c.t + CAPTURE_MS / 2), ...p.loots.map((l) => l.t + LOOT_MS / 2), ...p.intercepts.map((x) => x.tOut + 400));
 }
 
-/** Each beat's hold, from how long its fight takes: clamped to [floor, max], then shortened to fit the budget, never below the floor. */
-export function beatGaps(natural: number[]): number[] {
-  const gaps = natural.map((n) => Math.min(BEAT_MAX_MS, Math.max(BEAT_FLOOR_MS, n)));
-  const sum = gaps.reduce((a, b) => a + b, 0);
-  if (sum <= QUEUE_BUDGET_MS) return gaps;
-  return gaps.map((g) => Math.max(BEAT_FLOOR_MS, g * QUEUE_BUDGET_MS / sum));
+/** When a fight's last damage figure has had its least time on show (`CUE_MIN_MS`). */
+const figuresMs = (p: CombatPlan) => Math.max(0, ...p.cueDelay.values()) + CUE_MIN_MS;
+
+/**
+ * Each beat's hold: its lead, then its fight clamped to [floor, max], the fights shortened to fit the budget but never
+ * below the floor. What the budget has left lets a fight stay until its last figure has been `seen`, before the camera leaves.
+ */
+export function beatGaps(natural: number[], seen: number[] = natural): number[] {
+  const clamp = (n: number) => Math.min(BEAT_MAX_MS, Math.max(BEAT_FLOOR_MS, n)), total = (list: number[]) => list.reduce((a, b) => a + b, 0);
+  const fights = natural.map(clamp), waits = seen.map((s, i) => Math.max(0, clamp(s) - fights[i]));
+  const sum = total(fights), room = QUEUE_BUDGET_MS - BEAT_LEAD_MS * fights.length;
+  if (sum > room) return fights.map((f) => BEAT_LEAD_MS + Math.max(BEAT_FLOOR_MS, f * room / sum));
+  const k = Math.min(1, (room - sum) / Math.max(1, total(waits)));
+  return fights.map((f, i) => BEAT_LEAD_MS + f + waits[i] * k);
 }
 
 interface Engagement { members: Set<number>; units: Set<number>; hexes: Set<string>; at: Hex; mine: boolean; loss: boolean; first: number }
@@ -641,17 +654,18 @@ function queuedPlan(events: Event[], before: PlayerView | null, after: PlayerVie
   for (const steps of background.moves.values()) for (const s of steps) end = Math.max(end, s.t1);
   const start = end;
   const plans = mine.map((g) => { const part = partOf(events, g.members, g.units); return { g, part, plan: planFor(part, before, after) }; });
-  const gaps = beatGaps(plans.map((p) => decisiveMs(p.plan)));
+  const gaps = beatGaps(plans.map((p) => decisiveMs(p.plan)), plans.map((p) => figuresMs(p.plan)));
   let t = start;
   const beats: FxBeat[] = plans.map(({ g, part, plan }, k) => {
-    const beat: FxBeat = { start: t, gap: gaps[k], at: g.at, center: world(g.at), hexes: [...g.hexes], loss: g.loss, events: part, plan };
+    const beat: FxBeat = { start: t, lead: BEAT_LEAD_MS, gap: gaps[k], at: g.at, center: world(g.at), hexes: [...g.hexes], loss: g.loss, events: part, plan };
     t += gaps[k];
     return beat;
   });
   return withQueue(background, beats, { start, end: queueEnd(beats) });
 }
 
-const queueEnd = (beats: FxBeat[]) => Math.max(0, ...beats.map((b) => b.start + Math.max(BEAT_FLOOR_MS, Math.min(BEAT_MAX_MS, decisiveMs(b.plan)))));
+/** When the last beat has played and its last figure has been seen: then the turn's cards may cover the map. */
+const queueEnd = (beats: FxBeat[]) => Math.max(0, ...beats.map((b) => b.start + b.lead + Math.max(BEAT_FLOOR_MS, Math.min(BEAT_MAX_MS, Math.max(decisiveMs(b.plan), figuresMs(b.plan))))));
 
 /** The background with each beat's plan shifted to its start, as one plan on one clock. */
 function withQueue(bg: CombatPlan, beats: FxBeat[], q: Omit<FxQueue, 'beats' | 'background'>): CombatPlan {
@@ -660,7 +674,8 @@ function withQueue(bg: CombatPlan, beats: FxBeat[], q: Omit<FxQueue, 'beats' | '
     loots: [...bg.loots], intercepts: [...bg.intercepts], wallBars: new Map(bg.wallBars), breaches: [...bg.breaches], moves: new Map(bg.moves),
     ghosts: new Map(bg.ghosts), cueDelay: new Map(bg.cueDelay), hp: new Map(bg.hp),
   };
-  for (const { plan: p, start: dt } of beats) {
+  for (const { plan: p, start, lead } of beats) {
+    const dt = start + lead;
     out.shots.push(...p.shots.map((s) => ({ ...s, launch: s.launch + dt })));
     out.clashes.push(...p.clashes.map((c) => ({ ...c, t: c.t + dt, stepMs: c.stepMs ?? p.stepMs })));
     out.deaths.push(...p.deaths.map((d) => ({ ...d, t: d.t + dt })));
@@ -690,17 +705,31 @@ export function beatAt(q: FxQueue, t: number): number {
   return k;
 }
 
-/** Skipped at `t`: every beat not yet started starts now, all together, with no more camera moves. */
+/**
+ * When the fight after this tile's takes the stage: its damage figure goes then (`cues.ts::cuesAt`). Undefined for the
+ * last fight, a tile outside the queue and a replay. Once the queue is skipped what is left plays together, so only a
+ * figure whose next fight had already taken the stage still goes then.
+ */
+export function cueLeave(plan: CombatPlan, hex: Hex): number | undefined {
+  const q = plan.queue;
+  if (!q) return undefined;
+  const k = q.beats.findIndex((b) => b.plan.cueDelay.has(`${hex.q},${hex.r}`));
+  const next = k < 0 ? undefined : q.beats[k + 1]?.start;
+  return next != null && q.skipped && next >= q.end ? undefined : next;
+}
+
+/** Skipped at `t`: every beat whose fight has not begun starts it now, all together, with no more camera moves. */
 export function skipQueue(plan: CombatPlan, t: number): CombatPlan {
   const q = plan.queue;
   if (!q || q.skipped || q.replay) return plan;
-  const beats = q.beats.map((b) => (b.start > t ? { ...b, start: t } : b));
+  // A beat already on stage keeps its start (its fight begins now): the figures it sent off stay gone (`cueLeave`).
+  const beats = q.beats.map((b) => (b.start + b.lead > t ? { ...b, start: Math.min(b.start, t), lead: Math.max(0, t - b.start) } : b));
   return withQueue(q.background, beats, { start: q.start, end: t, skipped: true });
 }
 
 /** One engagement on its own, from its start (a tap on a loss in the Losses card or the turn report). */
 export function replayPlan(beat: FxBeat): CombatPlan {
-  const one = { ...beat, start: 0 };
+  const one = { ...beat, start: 0, lead: 0 };
   return { ...beat.plan, queue: { beats: [one], start: 0, end: queueEnd([one]), background: beat.plan, replay: true } };
 }
 

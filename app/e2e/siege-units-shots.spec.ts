@@ -2,26 +2,14 @@
 // gear beside them, a spearman without it does not, a Renaissance Arquebusier and Musketman with Siege wear a bombard and ladders, an
 // Industrial Rifleman and Field Cannon (Siege built in) wear nothing, the forecast against the walled city says what Walls do, and the unit's
 // own Siege note. One shot per era band (8.9.16 review). WASM engine. SIEGE_SHOTS=<dir> picks where the shots go.
-import { test as base, expect, type Page } from '@playwright/test';
-import { createServer } from 'vite';
+import type { Page } from '@playwright/test';
+import { expect, test } from './devServer';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Hex } from '../src/types';
 
 type MapWindow = Window & { legatumMap: { camera: { zoom: number }; redraw(): void; toScreen(h: Hex): { x: number; y: number } } };
 const out = process.env.SIEGE_SHOTS ? path.resolve(process.env.SIEGE_SHOTS) : path.resolve('test-results/siege');
-const test = base.extend<{}, { devURL: string }>({
-  devURL: [async ({}, use) => {
-    const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false } });
-    await server.listen();
-    try {
-      const address = server.httpServer!.address();
-      if (!address || typeof address === 'string') throw new Error('Vite did not bind');
-      await use(`http://127.0.0.1:${address.port}`);
-    } finally { await server.close(); }
-  }, { scope: 'worker' }],
-  baseURL: async ({ devURL }, use) => { await use(devURL); },
-});
 
 async function boot(page: Page, size: { width: number; height: number }, tier: 'Mathematics' | 'Machinery' | 'Metallurgy' = 'Mathematics') {
   await mkdir(out, { recursive: true });
@@ -119,7 +107,7 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
         await page.mouse.move(b!.x + p.x, b!.y + p.y, { steps: 3 });
       };
       await expect.poll(async () => { await hoverCity(); return page.getByTestId('forecast-walls').first().isVisible(); }, { intervals: [400, 800, 1000, 2000] }).toBe(true);
-      await expect(page.getByTestId('forecast-walls').first()).toContainText("Walls I: Siege does full damage to Athens's Walls.");
+      await expect(page.getByTestId('forecast-walls').first()).toContainText("Level I Walls: Siege does full damage to them.");
       await shot(page, size, '02-forecast-covered');
     });
 
@@ -142,7 +130,7 @@ for (const size of [{ width: 1000, height: 600 }, { width: 1440, height: 900 }])
         await page.mouse.move(b!.x + p.x, b!.y + p.y, { steps: 3 });
       };
       await expect.poll(async () => { await hoverCity(); return page.getByTestId('forecast-walls').first().isVisible(); }, { intervals: [400, 800, 1000, 2000] }).toBe(true);
-      await expect(page.getByTestId('forecast-walls').first()).toContainText("Walls I: built-in Siege does full damage to Athens's Walls.");
+      await expect(page.getByTestId('forecast-walls').first()).toContainText("Level I Walls: built-in Siege does full damage to them.");
       await shot(page, size, '04-forecast-rifleman');
     });
   });

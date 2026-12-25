@@ -9,16 +9,19 @@ export interface CardAnchor {
   avoid: Box[];
   /** City name banners: covered before a panel. */
   banners?: Box[];
+  /** A tile picker's lit tiles, other than the hovered one: each is covered before the sidebar's soft edge or a banner. */
+  picks?: Box[];
   /** The selected unit's tile: never covered while any other place fits. */
   unit?: Box;
   /** The route being previewed: the card prefers the side away from the unit and covers as little of it as it can. */
   route?: { from: { x: number; y: number }; tiles: Box[] };
 }
 
-/** Measure the card, then place it beside its hex inside the map (see map/placeCard.ts). */
-export function usePlacedCard<T extends HTMLElement>(anchor: CardAnchor | undefined) {
+/** Measure the card, then place it beside its hex inside the map (see map/placeCard.ts). When it would cover the selected unit's
+ * card (or an online game's connection banner) at its own width, it takes `narrow` px instead if nothing is cut off and that covers less of it (#2539). */
+export function usePlacedCard<T extends HTMLElement>(anchor: CardAnchor | undefined, narrow?: number) {
   const ref = useRef<T>(null);
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; width?: number } | null>(null);
   useLayoutEffect(() => {
     if (!anchor) return;
     const el = ref.current;
@@ -27,7 +30,7 @@ export function usePlacedCard<T extends HTMLElement>(anchor: CardAnchor | undefi
     // The card stays over the map; the top-right ribbon and bottom-right turn dock are soft edges,
     // covered only when the card would otherwise hide the selected unit, a panel, or its route.
     const parentRect = parent.getBoundingClientRect();
-    const soft = [...document.querySelectorAll<HTMLElement>('.leader-ribbon, .lr-popover, .turn-action-dock')]
+    const boxes = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
       .filter((node) => node.offsetWidth > 0 && node.offsetHeight > 0)
       .map((node) => {
         const r = node.getBoundingClientRect();
@@ -38,11 +41,35 @@ export function usePlacedCard<T extends HTMLElement>(anchor: CardAnchor | undefi
           bottom: r.bottom - parentRect.top + 4,
         };
       });
+    const soft = boxes('.leader-ribbon, .lr-popover, .turn-action-dock');
     const area = { left: 0, top: 56, right: parent.clientWidth, bottom: parent.clientHeight };
-    const next = placeCard(anchor, { width: el.offsetWidth, height: el.offsetHeight }, area, anchor.avoid, { unit: anchor.unit, route: anchor.route, soft, banners: anchor.banners });
-    setPos((p) => (p && p.left === next.left && p.top === next.top ? p : next));
+    // The minimap and the legend docked outside its box are painted above the hover.
+    // Settlement advice slides clear of both, and of the turn panel.
+    const settlement = el.classList.contains('settlement-card');
+    const minimap = settlement ? boxes('.minimap, .minimap .lens-legend') : [];
+    const avoid = settlement ? [...anchor.avoid, ...minimap, ...boxes('.hud-bottom-right')] : anchor.avoid;
+    // An online game's connection banner holds Rejoin and Leave, the only way on, so it is kept as clear as the unit's card.
+    const controls = [...boxes('.unit-panel, .conn-banner'), ...minimap];
+    const place = (width?: number) => {
+      el.style.width = width ? `${width}px` : '';
+      // The narrow shape lets a long Walls name sit above its figures (styles.css); it is measured that way, so it is marked here.
+      el.toggleAttribute('data-narrow', !!width);
+      const size = { width: el.offsetWidth, height: el.offsetHeight };
+      const at = placeCard(anchor, size, area, avoid, { unit: anchor.unit, route: anchor.route, soft, banners: anchor.banners, picks: anchor.picks, controls });
+      const over = controls.reduce((sum, c) => sum
+        + Math.max(0, Math.min(c.right, at.left + size.width) - Math.max(c.left, at.left))
+        * Math.max(0, Math.min(c.bottom, at.top + size.height) - Math.max(c.top, at.top)), 0);
+      return { at: { ...at, width }, over, cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1 };
+    };
+    let next = place();
+    if (narrow && next.over > 0) {
+      const slim = place(narrow);
+      if (!slim.cut && slim.over < next.over) next = slim;
+      else { el.style.width = ''; el.removeAttribute('data-narrow'); }
+    }
+    setPos((p) => (p && p.left === next.at.left && p.top === next.at.top && p.width === next.at.width ? p : next.at));
   });
   // No anchor: the card is laid out inline (inside the touch action card).
   if (!anchor) return { ref, style: { position: 'static' as const } };
-  return { ref, style: pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999, visibility: 'hidden' as const } };
+  return { ref, style: pos ? { left: pos.left, top: pos.top, width: pos.width } : { left: -9999, top: -9999, visibility: 'hidden' as const } };
 }

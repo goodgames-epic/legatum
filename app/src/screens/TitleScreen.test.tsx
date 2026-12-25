@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TitleScreen } from './TitleScreen';
-import { AUTOSAVE_KEY, saveFile, useGame, type SaveFile } from '../store';
+import { AUTOSAVE_KEY, currentCampaign, saveFile, useGame, type SaveFile } from '../store';
 import { FixtureClient } from '../test/fixtureEngine';
 import { coopVsAiSetup } from '../gameSetup';
 import { IDBFactory } from 'fake-indexeddb';
 import { RULES } from '../data';
 import { loadFromFile } from '../platform/files';
 import { listAutosaves, resetAutosaveStoreForTests, writeAutosave } from '../platform/autosaveStore';
-import { resetAccountStateForTest, setAccountsUrlForTest } from '../platform/accounts';
+import { refreshCloudSaves, resetAccountStateForTest, setAccountsUrlForTest, signOut } from '../platform/accounts';
 import * as gameUpload from '../platform/gameUpload';
 
 vi.mock('./TitleArt', () => ({ TitleArt: () => null }));
@@ -104,6 +104,21 @@ it('keeps Resume as the sole primary when a game is already open', async () => {
   expect(host.querySelector('.title-actions .primary')?.textContent).toMatch(/^Resume/);
 });
 
+it('after watching an AI game, the title still offers Continue for your own saved game', async () => {
+  const mine = coopVsAiSetup('42', [{ name: 'Ada', faction: 'India' }]);
+  await act(async () => useGame.getState().startGame(mine));
+  await vi.waitFor(async () => expect(await listAutosaves()).toHaveLength(1));
+  const kept = currentCampaign();
+  await act(async () => useGame.getState().startGame({ ...mine, players: mine.players.map((p) => ({ ...p, is_human: false })) }));
+  expect(useGame.getState().observer.active).toBe(true);
+  // Load an earlier turn reads this id too: a watched game must not list your own game's turns.
+  expect(currentCampaign()).not.toBe(kept);
+  await show(<TitleScreen />);
+  const buttons = [...host.querySelectorAll('button')].map((b) => b.textContent);
+  expect(buttons.some((t) => t?.startsWith('Resume'))).toBe(true);
+  expect(buttons.some((t) => t?.startsWith('Continue') && t.includes('India'))).toBe(true);
+});
+
 // Each test is its own game: the title screen remembers (per slot id) which saves would not open.
 let game = '';
 beforeEach(() => { game = `game-${Math.random()}`; });
@@ -190,7 +205,22 @@ it('Load Game asks before a chosen file replaces a saved game, and loads at once
   expect(useGame.getState().screen).toBe('game');
 });
 
-it('preserves local autosaves and falls back to local Continue when a cloud download fails', async () => {
+it('Load Game opens a watched AI vs AI game without a question, and your own saved game stays', async () => {
+  const save = await aSave();
+  const setup = coopVsAiSetup('42', [{ name: 'Ada', faction: 'India' }]);
+  const client = new FixtureClient();
+  await client.newGame({ ...setup, players: setup.players.map((p) => ({ ...p, is_human: false })) });
+  vi.mocked(loadFromFile).mockResolvedValue(JSON.stringify(saveFile(client, [client.view(0)])));
+  await slot(save, 3);
+  await show(<TitleScreen />);
+  await press([...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Load Game'))!);
+  expect(host.querySelector('[data-testid="replace-game"]')).toBeNull();
+  expect(useGame.getState()).toMatchObject({ screen: 'game', error: null, observer: { active: true } });
+  expect((await listAutosaves()).map((r) => [r.campaign, r.turn])).toEqual([[game, 3]]);
+  expect(currentCampaign()).not.toBe(game);
+});
+
+it('offers the same synced game after a failed download, then the local save after a second one', async () => {
   const client = new FixtureClient();
   await client.newGame(coopVsAiSetup('42', [{ name: 'Sam', faction: 'Rome' }]));
   const localSave = saveFile(client, [client.view(0)]);
@@ -216,6 +246,8 @@ it('preserves local autosaves and falls back to local Continue when a cloud down
       return new Response(
         JSON.stringify({
           saves: [
+            // An older game whose turn reached the server last, so the server lists it first.
+            { campaignId: 'late-camp', turn: 30, savedAt: '2026-12-13T09:00:00.000Z', label: 'Sam', faction: 'Egypt', rulesVersion: 148, sizeBytes: 512, updatedAt: 1797163300000 },
             {
               campaignId: 'cloud-camp',
               turn: 9,
@@ -237,19 +269,269 @@ it('preserves local autosaves and falls back to local Continue when a cloud down
   try {
     await show(<TitleScreen />);
     const cloudBtn = host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement | null;
-    expect(cloudBtn).not.toBeNull();
+    expect(cloudBtn?.textContent).toContain('Turn 9 ');
     await press(cloudBtn!);
 
-    // Cloud entry failed -> local autosave is untouched and Continue falls back to the local Rome save.
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not download');
+    // The message says to try again, so Continue still names the same game.
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('try again');
+    const again = host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement;
+    expect(again.textContent).toContain('Turn 9 ');
+    expect(again.classList.contains('primary')).toBe(true);
+    await press(again);
+
+    // Failed twice: the local autosave is untouched and Continue opens it, never a different synced game.
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Continue opens this device\'s save');
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not download your synced game. Continue opens this device');
     expect(host.querySelector('[data-testid="continue-cloud"]')).toBeNull();
     const fallbackBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Continue'))!;
     expect(fallbackBtn.textContent).toContain('Rome');
     const localAfter = await listAutosaves();
     expect(localAfter.map((r) => r.campaign)).toEqual(['local-camp']);
+
+    // Multiplayer and back starts afresh: no notice left over to contradict Continue.
+    await act(async () => useGame.setState({ online: { relay: 'http://relay.test', build: 'test', rules_version: 0, protocol: 0 } }));
+    const named = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith(name))!;
+    await press(named('Multiplayer'));
+    expect(host.textContent).not.toContain('Could not download');
+    await press(named('← Back'));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector('[data-testid="continue-cloud"]')?.classList.contains('primary')).toBe(true);
   } finally {
     globalThis.fetch = origFetch;
     setAccountsUrlForTest(null);
     resetAccountStateForTest();
   }
 });
+
+it('says an expired sign-in signed you out, and offers the same synced game after signing in again', async () => {
+  const signIn = () => {
+    localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'a'.repeat(64), account: { id: 'acc-1', email: 'sam@example.com' } }));
+    resetAccountStateForTest();
+  };
+  setAccountsUrlForTest('https://accounts.playlegatum.com');
+  signIn();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (String(input).endsWith('/v1/saves')
+    ? Response.json({ saves: [{ campaignId: 'expired-camp', turn: 9, savedAt: '2026-12-13T12:00:00.000Z', label: 'Sam', faction: 'Athens', rulesVersion: 148, sizeBytes: 512, updatedAt: 1797163200000 }] })
+    : new Response('expired', { status: 401 }))));
+  try {
+    await show(<TitleScreen />);
+    const cloud = () => host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement | null;
+    await press(cloud()!);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('You were signed out. Sign in again to open your synced games.');
+    expect(cloud()).toBeNull();
+    // With no save on this device, signing in is the way on.
+    expect(document.activeElement).toBe(host.querySelector('[data-testid="title-account-btn"]'));
+    act(signIn);
+    await wait(50);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(cloud()?.textContent).toContain('Turn 9 ');
+  } finally {
+    setAccountsUrlForTest(null);
+    resetAccountStateForTest();
+  }
+});
+
+it('a synced game still loading says nothing after Sign out, and a failed one gives Continue the focus back', async () => {
+  const signIn = () => {
+    localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'a'.repeat(64), account: { id: 'acc-1', email: 'sam@example.com' } }));
+    resetAccountStateForTest();
+  };
+  setAccountsUrlForTest('https://accounts.playlegatum.com');
+  signIn();
+  let answer!: (r: Response) => void;
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => (
+    String(input).endsWith('/v1/saves') ? Promise.resolve(Response.json({ saves: [{ campaignId: 'slow-camp', turn: 9, savedAt: '2026-12-13T12:00:00.000Z', label: 'Sam', faction: 'Athens', rulesVersion: 148, sizeBytes: 512, updatedAt: 1797163200000 }] }))
+      : String(input).endsWith('/sign-out') ? Promise.resolve(Response.json({ ok: true })) : new Promise<Response>((r) => { answer = r; }))));
+  try {
+    await show(<TitleScreen />);
+    const cloud = () => host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement;
+    await press(cloud());
+    // A browser drops the focus of a button that is disabled. happy-dom does not, but never focuses a pressed one either.
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => answer(new Response('unavailable', { status: 503 })));
+    await wait(50);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('try again');
+    expect(document.activeElement).toBe(cloud());
+
+    // Signed out and in again before the download ends: nothing failed, and the game is still offered.
+    await press(cloud());
+    await act(async () => { await signOut(); });
+    act(signIn);
+    await wait(50);
+    await act(async () => answer(new Response('late', { status: 503 })));
+    await wait(50);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(cloud().disabled).toBe(false);
+
+    // Signed out after a failed download: no synced game is left to try again.
+    await press(cloud());
+    await act(async () => answer(new Response('unavailable', { status: 503 })));
+    await wait(50);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('try again');
+    await act(async () => { await signOut(); });
+    await wait(50);
+    expect(cloud()).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    act(signIn);
+    await wait(50);
+    await press(cloud());
+    await act(async () => { await signOut(); });
+    await act(async () => answer(new Response('expired', { status: 401 })));
+    await wait(50);
+    expect(cloud()).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    setAccountsUrlForTest(null);
+    resetAccountStateForTest();
+  }
+});
+
+describe('a synced game whose download ends late', () => {
+  let answer: (r: Response) => void;
+  let expired: boolean;
+  beforeEach(() => {
+    expired = false;
+    localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'a'.repeat(64), account: { id: 'acc-1', email: 'sam@example.com' } }));
+    setAccountsUrlForTest('https://accounts.playlegatum.com');
+    resetAccountStateForTest();
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => (
+      !String(input).endsWith('/v1/saves') ? new Promise<Response>((r) => { answer = r; })
+        : Promise.resolve(expired ? new Response('expired', { status: 401 })
+          : Response.json({ saves: [{ campaignId: 'late-end', turn: 9, savedAt: '2026-12-13T12:00:00.000Z', label: 'Sam', faction: 'Rome', rulesVersion: 148, sizeBytes: 512, updatedAt: 1797163200000 }] })))));
+  });
+  afterEach(() => {
+    setAccountsUrlForTest(null);
+    resetAccountStateForTest();
+  });
+  const cloud = () => host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement | null;
+  const named = (name: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith(name))!;
+  const alert = () => host.querySelector('[role="alert"]')?.textContent;
+  const end = async (r: Response) => { await act(async () => answer(r)); await wait(50); };
+  // The app shows the title only while the screen is the title.
+  function Title() { return useGame((s) => s.screen) === 'title' ? <TitleScreen /> : null; }
+
+  it.each(['a game', 'an error'])('does nothing once the player has gone to the new game setup (%s)', async (ends) => {
+    const client = new FixtureClient();
+    await client.newGame(coopVsAiSetup('42', [{ name: 'Sam', faction: 'Rome' }]));
+    const text = JSON.stringify(saveFile(client, [client.view(0)]));
+    await show(<StrictMode><Title /></StrictMode>);
+    await press(cloud()!);
+    await press(named('Single Player'));
+    expect(useGame.getState().screen).toBe('setup');
+    await end(ends === 'a game' ? new Response(text) : new Response('unavailable', { status: 503 }));
+    expect(useGame.getState().screen).toBe('setup');
+    expect(useGame.getState().error).toBeNull();
+  });
+
+  it.each([['How to Play', 'a game'], ['Settings', 'a game'], ['Load Game', 'a game'], ['How to Play', 'an error']])(
+    'does nothing once the player has pressed %s, and Continue is ready again (%s)', async (door, ends) => {
+      vi.mocked(loadFromFile).mockResolvedValue(null);
+      const client = new FixtureClient();
+      await client.newGame(coopVsAiSetup('42', [{ name: 'Sam', faction: 'Rome' }]));
+      await show(<StrictMode><Title /></StrictMode>);
+      await press(cloud()!);
+      expect(cloud()!.disabled).toBe(true);
+      await press(named(door));
+      expect(cloud()!.disabled).toBe(false);
+      await end(ends === 'a game' ? new Response(JSON.stringify(saveFile(client, [client.view(0)]))) : new Response('unavailable', { status: 503 }));
+      expect(useGame.getState().screen).toBe('title');
+      expect(alert()).toBeUndefined();
+      // Asked for again, it opens.
+      await press(cloud()!);
+      await end(new Response(JSON.stringify(saveFile(client, [client.view(0)]))));
+      expect(useGame.getState().screen).toBe('game');
+    },
+  );
+
+  it('still opens for a player who waits', async () => {
+    const client = new FixtureClient();
+    await client.newGame(coopVsAiSetup('42', [{ name: 'Sam', faction: 'Rome' }]));
+    await show(<StrictMode><Title /></StrictMode>);
+    await press(cloud()!);
+    await end(new Response(JSON.stringify(saveFile(client, [client.view(0)]))));
+    expect(useGame.getState().screen).toBe('game');
+  });
+
+  it('says you were signed out when the sign-in expires after a failed download', async () => {
+    await show(<TitleScreen />);
+    await press(cloud()!);
+    await end(new Response('unavailable', { status: 503 }));
+    expect(alert()).toContain('try again');
+    expired = true;
+    await act(async () => { await refreshCloudSaves(); });
+    await wait(50);
+    expect(cloud()).toBeNull();
+    expect(alert()).toBe('You were signed out. Sign in again to open your synced games.');
+  });
+
+  it('gives Single Player the focus when the game cannot be read and nothing else can be continued', async () => {
+    await show(<TitleScreen />);
+    await press(cloud()!);
+    await end(new Response('not a save'));
+    expect(alert()).toBe('Your synced game could not be read. Try the device you last played it on.');
+    expect(document.activeElement).toBe(named('Single Player'));
+  });
+});
+
+it.each([
+  ['a failed download keeps the same synced game when this device has no save', new Response('unavailable', { status: 503 }), 'Turn 9 ', false],
+  ['a failed download keeps the same synced game when this device has only an older version\'s save', new Response('unavailable', { status: 503 }), 'Turn 9 ', true],
+  ['a synced save that cannot be read gives way to the next synced game', new Response('not a save'), 'Turn 30 ', false],
+])('%s', async (_name, download, offered, olderSave) => {
+  if (olderSave) {
+    const client = new FixtureClient();
+    await client.newGame(coopVsAiSetup('42', [{ name: 'Sam', faction: 'Rome' }]));
+    const save = saveFile(client, [client.view(0)]);
+    const game = JSON.stringify({ ...JSON.parse(save.game), save_version: 1 });
+    await writeAutosave({ campaign: 'older-rules', turn: 1, savedAt: '2026-12-13T08:00:00.000Z', label: 'Sam', faction: 'Rome', text: JSON.stringify({ ...save, game }) });
+  }
+  localStorage.setItem('legatum.account.v1', JSON.stringify({ token: 'a'.repeat(64), account: { id: 'acc-1', email: 'sam@example.com' } }));
+  setAccountsUrlForTest('https://accounts.playlegatum.com');
+  resetAccountStateForTest();
+  const save = { label: 'Sam', rulesVersion: 148, sizeBytes: 512 };
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (String(input).endsWith('/v1/saves')
+    ? Response.json({ saves: [
+        { ...save, campaignId: 'older', turn: 30, savedAt: '2026-12-13T09:00:00.000Z', faction: 'Egypt', updatedAt: 1797163300000 },
+        { ...save, campaignId: `newer-${offered}-${olderSave}`, turn: 9, savedAt: '2026-12-13T12:00:00.000Z', faction: 'Athens', updatedAt: 1797163200000 },
+      ] })
+    : download.clone())));
+  try {
+    await show(<TitleScreen />);
+    const cloud = () => host.querySelector('[data-testid="continue-cloud"]') as HTMLButtonElement;
+    for (let i = 0; i < 3; i++) if (i === 0 || download.status === 503) await press(cloud());
+    expect(cloud().textContent).toContain(offered);
+    if (download.status === 503) expect(host.querySelector('[role="alert"]')?.textContent).toContain('try again');
+    // The older save really is on this device, and really cannot be continued.
+    if (olderSave) {
+      act(() => localStorage.removeItem('legatum.account.v1'));
+      resetAccountStateForTest();
+      await wait(50);
+      expect(host.textContent).toContain('Saved game (older version)');
+    }
+  } finally {
+    setAccountsUrlForTest(null);
+    resetAccountStateForTest();
+  }
+});
+
+it.each([
+  ['Settings', '.title-settings button', false],
+  ['Sign in', '.title-account-trigger', false],
+  ["A phone's Settings", '.title-gear', true],
+])(
+  '%s takes the focus before its window opens, so closing the window gives it back', async (_name, selector, phone) => {
+    setAccountsUrlForTest('https://accounts.playlegatum.com');
+    await show(<TitleScreen phone={phone} />);
+    // Neither Safari nor happy-dom focuses a clicked button. The dialog's own fields come second: a browser can't focus
+    // them until it is open, though happy-dom can.
+    const focused: (EventTarget | null)[] = [];
+    host.addEventListener('focusin', (e) => focused.push(e.target));
+    const button = host.querySelector<HTMLButtonElement>(selector)!;
+    await press(button);
+    expect(host.querySelector('dialog')).toBeTruthy();
+    expect(focused[0]).toBe(button);
+    resetAccountStateForTest();
+    setAccountsUrlForTest(null);
+  },
+);

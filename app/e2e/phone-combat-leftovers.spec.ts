@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures';
 import type { GameWindow } from './tour/helpers';
 import type { Hex } from '../src/types';
+import { assaultFixture } from '../src/test/assaultFixture';
 import { coreFixture } from '../src/test/coreFixture';
 import { refreshVision, spawnUnit } from '../src/test/fixtureEngine';
 import { wallsFixture } from '../src/test/wallsFixture';
@@ -119,6 +120,8 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await expect(why.getByTestId('why-assault')).toHaveCount(0);
     await expect(why.getByTestId('why-result')).toBeVisible();
     await phoneRules(page, '[data-testid="forecast-why"]');
+    // The sheet slides in for 200 ms: measure it where it stops.
+    await why.evaluate((el) => Promise.all((el.closest('.m-sheet') ?? el).getAnimations().map((a) => a.finished)));
     const box = (await why.boundingBox())!;
     expect(Math.abs(box.y + box.height - size.height)).toBeLessThanOrEqual(2);
     await page.waitForTimeout(300);
@@ -133,6 +136,53 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await why.getByTestId('forecast-why-close').tap();
     await expect(why).toHaveCount(0);
     await expect(strip).toBeVisible();
+  });
+
+  for (const fallen of [false, true]) test(`Why? with several attacks on a garrisoned ${fallen ? 'city on 0 health' : 'capital'}: no line covers another, and the numbers add up (#2682)`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const fx = assaultFixture(true), c = fallen ? fx.open : fx.walled;
+    const city = fx.fixture.cities.find((x) => x.id === c.city)!;
+    if (fallen) city.hp = 0;
+    else city.originalCapital = true;
+    await boot(page, fixtureSave(coreFixture(fx.fixture), 2), 2);
+    await page.evaluate(({ c, units }) => {
+      const s = (window as unknown as GameWindow).legatum.getState();
+      s.editOrders((o) => [...o, ...units.map((unit) => ({ type: 'MoveUnit' as const, unit, to: c.pos }))]);
+      s.select({ kind: 'unit', id: c.first }, true);
+    }, { c, units: fallen ? [c.second] : [c.second, ...fx.walled.more] });
+    const at = await reveal(page, c.pos);
+    await page.touchscreen.tap(at.x, at.y);
+    const strip = page.getByTestId('forecast-strip');
+    await expect(strip).toBeVisible();
+    await strip.getByTestId('strip-why').tap();
+    const why = page.getByTestId('forecast-why');
+    await expect(why.getByTestId('why-assault')).toContainText('attacks this turn');
+    if (!fallen) await expect(why.getByTestId('why-note-capital-vp')).toBeVisible();
+    // Every line sits in the flow below the one before it, inside the sheet.
+    const clash = await why.evaluate((el) => {
+      const lines = [...el.querySelectorAll<HTMLElement>('.m-why-notes > li, .m-why-sec, .m-why-rules > p, .m-why-detail')].filter((x) => x.getBoundingClientRect().height);
+      const sheet = el.getBoundingClientRect(), boxes = lines.map((x) => ({ text: x.textContent!.slice(0, 40), b: x.getBoundingClientRect() }));
+      return boxes.flatMap((p, i) => [
+        ...(p.b.left < sheet.left || p.b.right > sheet.right + 1 ? [`outside: ${p.text}`] : []),
+        ...boxes.slice(i + 1).filter((q) => p.b.left < q.b.right - 1 && q.b.left < p.b.right - 1 && p.b.top < q.b.bottom - 1 && q.b.top < p.b.bottom - 1).map((q) => `${p.text} / ${q.text}`)]);
+    });
+    expect(clash).toEqual([]);
+    const you = await why.getByTestId('why-health').first().innerText();
+    const [, hp, after] = you.match(/(\d+) → (\d+|lost)/)!;
+    const parts = [...you.matchAll(/(?:City fire|Counterattack) −(\d+)/g)].map((m) => Number(m[1]));
+    if (!fallen) expect(parts.length, you).toBeGreaterThan(0);
+    if (parts.length) expect(parts.reduce((a, b) => a + b, 0), you).toBe(Number(hp) - (after === 'lost' ? 0 : Number(after)));
+    if (fallen) {
+      // The garrison once, with both attacks in its figure.
+      await expect(why.getByTestId('why-health')).toHaveCount(2);
+      const left = (await why.getByTestId('why-health').last().innerText()).match(/→ (\d+)/)![1];
+      await expect(why.getByTestId('why-assault')).toContainText(`survives with ${left} health`);
+      await expect(why.getByTestId('why-assault').locator('li')).toHaveCount(0);
+    }
+    await phoneRules(page, '[data-testid="forecast-why"]');
+    await snap(page, size.width, `1b-why-${fallen ? 'fallen' : 'capital'}`);
+    await why.locator('.m-sheet-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await snap(page, size.width, `1c-why-${fallen ? 'fallen' : 'capital'}-end`);
   });
 
   test('A tap on an empire at Peace opens the war plate, never the tile card; Declare War queues the war and the shot', async ({ page }) => {
@@ -179,26 +229,26 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     const tray = page.getByTestId('air-tray');
     await expect(tray).toBeVisible();
     // The hangar row says why it waits, whole (#2131): its pip already says it needs orders. Clamped text passes a
-    // scrollWidth check, so fit is scrollHeight; the longest real case (two empires at Peace) fits too.
+    // scrollWidth check, so fit is scrollHeight; the longest real cases (a long name, then empires not met) fit too.
     const status = tray.locator('[data-testid="air-row-900"] small');
     await expect(status).toHaveText(/^At Peace with \S/);
     const fits = () => status.evaluate((el) => el.scrollHeight <= el.clientHeight + 1);
     expect(await fits()).toBe(true);
     // Measured on a copy in the same place, so React's own node is left alone.
-    expect(await status.evaluate((el) => {
+    for (const words of ['At Peace with Switzerland and an unknown empire', 'At Peace with Switzerland and 2 unknown empires', 'Not at War with Switzerland and an unknown empire']) expect(await status.evaluate((el, words) => {
       const copy = el.cloneNode() as HTMLElement;
-      copy.textContent = 'At Peace with Byzantium and Sparta';
+      copy.textContent = words;
       el.after(copy);
       const ok = copy.scrollHeight <= copy.clientHeight + 1;
       copy.remove();
       return ok;
-    }), 'two empires at Peace fit the row').toBe(true);
+    }, words), `${words} fits the row`).toBe(true);
     await tray.locator('.m-orb', { hasText: 'Strike' }).tap();
     await page.getByTestId('air-target-list').tap();
     const sheet = page.getByTestId('air-target-sheet');
     const peace = sheet.locator('[data-testid="air-target-row"][data-relation="Peace"]');
     await expect(peace).toHaveCount(1);
-    await expect(peace).toContainText('Declare War first');
+    await expect(peace).toContainText('Declare War and strike');
     await snap(page, size.width, '3-air-peace-list');
     await peace.tap();
     const plate = page.getByTestId('war-plate');
@@ -214,7 +264,7 @@ for (const size of SIZES) test.describe(`Phone combat leftovers at ${size.width}
     await page.getByTestId('air-target-list').tap();
     const war = sheet.locator('[data-testid="air-target-row"][data-relation="War"]');
     await expect(war).toHaveCount(1);
-    await expect(war).not.toContainText('When the War begins');
+    await expect(war).not.toContainText('When the War starts');
     await expect(war.locator('.m-ftag')).toBeVisible();
     await snap(page, size.width, '4-air-war-list');
     await war.tap();

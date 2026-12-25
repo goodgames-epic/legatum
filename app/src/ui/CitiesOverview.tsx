@@ -3,18 +3,20 @@
 // any column, a row per city, and a click on a row takes you to that city (the map centres on it and its panel
 // opens). Every number is the one the city's own panel shows (`citiesOverview.ts` reads it from the view).
 import { CityMeter } from './CityMeter';
+import { endTurn } from '../gameOutcome';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useGame } from '../store';
 import { Star } from '../brand/ornaments';
 import { YieldIcon, Icon, signed } from './bits';
+import { thousands } from '../score';
 import { ItemArt } from './ItemArt';
 import { closeTips, Tip } from './Tip';
 import type { CityBuildFocus, Faction } from '../types';
-import { isNoGoldPlayer } from '../data';
+import { costYield, isNoGoldPlayer } from '../data';
 import { setCityAutomation } from '../automation';
 import { cityRows, DEFAULT_CITY_SORT, nextSort, sortRows, type CityRow, type CitySort, type CitySortKey } from '../citiesOverview';
 import { growThenText } from '../cityProgress';
-import { TOMB_CITY_NOTE, tombOnAfterOrders, tombShort } from '../goalCities';
+import { tombCityNote, tombOnAfterOrders, tombShort } from '../goalCities';
 import './citiesOverview.css';
 import { ArmyOverview } from './ArmyOverview';
 
@@ -45,7 +47,10 @@ const COLUMNS: { key: CitySortKey; label: string; yield?: 'food' | 'production' 
 
 function BuildCell({ row, faction, tomb }: { row: CityRow; faction?: Faction; tomb?: boolean }) {
   // Egypt's Royal Tomb work stops every city: the row says so rather than "Idle".
-  if (tomb) return <Tip content={TOMB_CITY_NOTE}><span className="co-building co-tomb" data-testid="city-tomb"><span className="co-build-top"><Icon name="goal-royal-tomb" size={14} /><span className="co-build-name">Royal Tomb</span></span><span className="co-sub">{row.build ? `${row.build.name} waits` : 'Nothing queued'}</span></span></Tip>;
+  if (tomb) {
+    const finishes = row.build?.turns === 1;
+    return <Tip content={tombCityNote(row.growth?.state === 'growing', finishes)}><span className="co-building co-tomb" data-testid="city-tomb"><span className="co-build-top"><Icon name="goal-royal-tomb" size={14} /><span className="co-build-name">Royal Tomb</span></span><span className="co-sub">{row.build ? `${row.build.name}${finishes ? ' · 1 turn' : ' waits'}` : 'Nothing queued'}</span></span></Tip>;
+  }
   if (row.focus && !row.build) return <span className="co-building" data-testid="city-auto-wait">Choosing at Ready</span>;
   if (row.idle || !row.build) {
     return <span className="co-idle" data-testid="city-idle"><span className="co-idle-mark" aria-hidden="true">!</span><b>Idle</b><span className="co-sub">choose what it builds</span></span>;
@@ -77,7 +82,7 @@ function BuildCell({ row, faction, tomb }: { row: CityRow; faction?: Faction; to
         {b.pending && <span className="co-pending">pending</span>}
       </span>
       <span className="co-bar" role="progressbar" aria-label={`${b.name} progress`} aria-valuemin={0} aria-valuemax={b.cost} aria-valuenow={b.stored}><i style={{ width: `${f * 100}%` }} /></span>
-      <span className="co-sub">{b.stored}/{b.cost} Production</span>
+      <span className="co-sub">{b.stored}/{b.cost} {faction ? costYield(faction) : 'Production'}</span>
     </span>
   );
 }
@@ -144,10 +149,10 @@ export function CitiesOverview() {
       }}>
       <header className="co-head">
         <div className="co-brand">
-          <span className="co-kick"><Star size={8} /> Your empire · turn {view.turn}</span>
+          <span className="co-kick"><Star size={8} /> Your empire · turn {endTurn(view)}</span>
           <h2 id="co-title">{tab === 'cities' ? 'Cities' : 'Army'}</h2>
         </div>
-        <p hidden={tab !== 'cities'} className="co-count" data-testid="cities-count"><b>{rows.length}</b> {rows.length === 1 ? 'city' : 'cities'}{idle > 0 && <> · <b className="co-idle-count">{idle} idle</b></>}{tomb && tombNow && <> · <span className="co-tomb-count" data-testid="cities-tomb">{tombShort({ working: true, turns: tombNow.turns, target: tombNow.target, left: tombNow.target - tombNow.turns })}: no city builds or grows</span></>}</p>
+        <p hidden={tab !== 'cities'} className="co-count" data-testid="cities-count"><b>{rows.length}</b> {rows.length === 1 ? 'city' : 'cities'}{idle > 0 && <> · <b className="co-idle-count">{idle} idle</b></>}{tomb && tombNow && <> · <span className="co-tomb-count" data-testid="cities-tomb">{tombShort({ working: true, turns: tombNow.turns, target: tombNow.target, left: tombNow.target - tombNow.turns })}: no city builds{rows.some((r) => r.growth?.state === 'growing') ? '' : ' or grows'}</span></>}</p>
         <nav className="co-tabs" aria-label="Empire overview">
           <button type="button" className={`btn${tab === 'cities' ? ' active' : ''}`} aria-pressed={tab === 'cities'} onClick={() => setTab('cities')}>Cities</button>
           <button type="button" className={`btn${tab === 'army' ? ' active' : ''}`} aria-pressed={tab === 'army'} onClick={() => setTab('army')}>Army</button>
@@ -195,9 +200,9 @@ export function CitiesOverview() {
                   </th>
                   <td className="co-pop" data-label="Population"><b>{row.population}</b><span className={`co-sub${row.growthBad ? ' bad' : ''}`}>{row.growthText}</span></td>
                   <td className="co-num" data-label="Food"><span className={row.foodNet < 0 ? 'bad' : undefined}>{signed(row.foodNet)}</span><span className="co-sub" title={`${row.food} Food from tiles, ${row.food - row.foodNet} eaten by its population`}>{row.food} grown</span></td>
-                  <td className="co-num" data-label="Production">{row.production}</td>
-                  {!noGold && <td className="co-num" data-label="Gold">{row.gold}</td>}
-                  <td className="co-num" data-label="Science">{row.science}</td>
+                  <td className="co-num" data-label="Production">{thousands(row.production)}</td>
+                  {!noGold && <td className="co-num" data-label="Gold">{thousands(row.gold)}</td>}
+                  <td className="co-num" data-label="Science">{thousands(row.science)}</td>
                   <td className="co-def" data-label="Strength"><Tip content={row.hp < row.maxHp ? `${row.strengthRule} City health ${row.hp} of ${row.maxHp}.` : row.strengthRule}><span><b>{row.strength}</b><span className="co-sub">{row.fort ?? 'No Walls'}{row.hp < row.maxHp && <span className="co-hurt"> · health <CityMeter kind="health" value={row.hp} max={row.maxHp} className="co-hp" /></span>}</span></span></Tip></td>
                   <td className="co-buildcell"><BuildCell row={row} faction={faction} tomb={tomb} /></td>
                   <td className="co-go" aria-hidden="true"><span className="co-chevron">›</span></td>

@@ -9,6 +9,7 @@ import { attacksInMelee, builtInSiege, itemName, pluralUnit, wallTierOf } from '
 import { distance, hexEq, tileIndex } from './hex';
 import { empireOfPlayer } from './empires';
 import { isBarbarian } from './barbarians';
+import { withThe } from './resources';
 import type { Event, Faction, Hex, PlayerView, UnitKind, UnitView } from './types';
 
 /** An enemy army this close to a city (and not yet beside it) raises the early warning. */
@@ -224,7 +225,7 @@ export function hitsForTurn(events: readonly Event[], before: PlayerView | null,
   return cityHits(events, (o) => ours.has(o), (id) => kinds.get(id) ?? null, (id) => hp.get(id) ?? null, (id) => walls.get(id) ?? null);
 }
 
-/** "the Byzantium · Rival", "the barbarians": whose units these are, in the empire names used everywhere else. */
+/** "the Mongols and Rome", "the barbarians": whose units these are, as a sentence names them. */
 export function fromText(owners: readonly number[], name: (id: number) => string): string {
   const names = [...new Set(owners)].map((id) => (isBarbarian(id) ? 'the barbarians' : name(id)));
   return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -287,8 +288,10 @@ export interface CityAlarm {
   forecast: Forecast;
   /** What the attackers are, in words: "3 Spearmen". */
   force: string;
-  /** Whose they are: "Byzantium · Rival". */
+  /** Whose they are, in a sentence: "the Mongols", "the barbarians". */
   from: string;
+  /** The same as a label, by name alone: "Mongols", "Barbarians". Only an attack's heading shows it. */
+  fromLabel?: string;
 }
 
 const teamIds = (view: PlayerView) => new Set(view.players.filter((p) => p.team === view.team).map((p) => p.id));
@@ -333,7 +336,7 @@ export function captureForecast(view: PlayerView, cityId: number, attackers: rea
     .filter((m): m is { u: UnitView; mode: 'ranged' | 'melee' } => m.mode !== null);
   const later = [...modes, ...joiners];
   const at = (t: number) => (t <= 1 ? modes : later);
-  if (!modes.length) return { perTurn: 0, wallsPerTurn: 0, forecast: { turns: null, level: 'quiet', text: 'Nothing beside it now', short: 'nothing beside it', detail: `${city.name} regains ${CITY_HEAL} health a turn while no enemy stands next to it.` } };
+  if (!modes.length) return { perTurn: 0, wallsPerTurn: 0, forecast: { turns: null, level: 'quiet', text: 'No enemy in reach', short: 'no enemy in reach', detail: `${city.name} regains ${CITY_HEAL} health a turn while no enemy stands next to it.` } };
   const wound = (h: number) => idiv(CITY_HP - h, 20);
   const defense = (hp: number) => Math.max(1, city.strength + wound(city.hp) - wound(hp));
   const melee = modes.some((m) => m.mode === 'melee');
@@ -432,7 +435,7 @@ export function captureForecast(view: PlayerView, cityId: number, attackers: rea
   if (!melee && zeroTurn !== null) {
     const when = zeroTurn <= 1 ? 'next turn' : `in about ${zeroTurn} turns`;
     return { perTurn: first, wallsPerTurn: wallLoss, forecast: { turns: null,
-      short: city.hp <= 0 ? 'at 0 health' : `${potential ? 'could reach ' : ''}0 health ${zeroTurn <= 1 ? 'next turn' : `in ${zeroTurn} turns`}`,
+      short: city.hp <= 0 ? 'at 0 health' : `${potential ? 'could reach ' : ''}0 health ${zeroTurn <= 1 ? 'next turn' : `in about ${zeroTurn} turns`}`,
       text: city.hp <= 0 ? 'At 0 health; no melee unit to take it yet' : potential ? `Could drop to 0 health ${when} if attacked; no melee unit to take it yet` : `Drops to 0 health ${when}; no melee unit to take it yet`,
       detail, level: zeroTurn <= 1 ? 'soon' : 'holding' } };
   }
@@ -455,6 +458,14 @@ function withJoiners(alone: Forecast, joined: Forecast, k: number, potential = f
   const rank = { now: 0, soon: 1, holding: 2, quiet: 3 };
   return { ...alone, joinTurns: n, text, short, level: rank[level] < rank[alone.level] ? level : alone.level,
     detail: `${rangedOnly ? `${alone.text}. ` : ''}${alone.detail} If ${who}, it falls ${sooner}.` };
+}
+
+/** "2 cities under attack, army closing on 1 city": what the phone's World map medallion says for its dot. */
+export function alarmSummary(alarms: readonly Pick<CityAlarm, 'kind'>[]): string {
+  const attack = alarms.filter((a) => a.kind === 'attack').length, closing = alarms.length - attack;
+  const cities = (n: number) => (n === 1 ? '1 city' : `${n} cities`);
+  const parts = [...(attack ? [`${cities(attack)} under attack`] : []), ...(closing ? [`army closing on ${cities(closing)}`] : [])].join(', ');
+  return parts.charAt(0).toUpperCase() + parts.slice(1);
 }
 
 /**
@@ -484,7 +495,8 @@ export function citiesUnderAttack(view: PlayerView, lastHits: readonly CityHit[]
       const forecast = attackers.length && nearby.length ? withJoiners(alone, captureForecast(view, city.id, attackers, nearby, potential).forecast, nearby.length, potential) : alone;
       out.push({ kind: 'attack', cityId: city.id, name: city.name, hp: city.hp, maxHp: city.max_hp, walls: city.walls_hp ?? 0, wallsName: itemName({ kind: 'Building', building: 'Walls' }, factionOf(view, city.owner)), wallsMax: city.walls_max_hp ?? 0, hit, attackedLastTurn, attackers, approaching: nearby, perTurn, wallsPerTurn, forecast,
         force: forceText(attackers.map((u) => ({ kind: u.kind, faction: factionOf(view, u.owner) }))),
-        from: fromText(attackers.map((u) => u.owner), (id) => empireOfPlayer(view, id)) });
+        from: fromText(attackers.map((u) => u.owner), (id) => withThe(empireOfPlayer(view, id))),
+        fromLabel: [...new Set(attackers.map((u) => u.owner))].map((id) => (isBarbarian(id) ? 'Barbarians' : empireOfPlayer(view, id))).join(', ') });
       continue;
     }
     // Early warning: an army (two or more of one empire) within three tiles, not yet beside the city.
@@ -495,12 +507,14 @@ export function citiesUnderAttack(view: PlayerView, lastHits: readonly CityHit[]
     const nearest = Math.min(...army.map((u) => distance(u.pos, city.pos)));
     out.push({ kind: 'approach', cityId: city.id, name: city.name, hp: city.hp, maxHp: city.max_hp, walls: city.walls_hp ?? 0, wallsName: itemName({ kind: 'Building', building: 'Walls' }, factionOf(view, city.owner)), wallsMax: city.walls_max_hp ?? 0, hit: null, attackedLastTurn: false, attackers: [], approaching: army, perTurn: 0, wallsPerTurn: 0,
       force: forceText(army.map((u) => ({ kind: u.kind, faction: factionOf(view, u.owner) }))),
-      from: fromText(army.map((u) => u.owner), (id) => empireOfPlayer(view, id)),
+      from: fromText(army.map((u) => u.owner), (id) => withThe(empireOfPlayer(view, id))),
       forecast: { turns: null, level: 'soon', short: `army ${nearest} tiles away`, text: `Reaches it ${nearest <= 2 ? 'next turn' : 'in about 2 turns'}: reinforce or prepare`,
         detail: `${forceText(army.map((u) => ({ kind: u.kind, faction: factionOf(view, u.owner) })))} stand${army.length === 1 ? 's' : ''} ${nearest} tiles from ${city.name}, ${army.length} units${army.every((u) => isBarbarian(u.owner)) ? '' : ', at War with you'}.` } });
   }
   const rank = (a: CityAlarm) => (a.kind === 'attack' ? 0 : 10) + { now: 0, soon: 1, holding: 2, quiet: 3 }[a.forecast.level];
-  return out.sort((a, b) => rank(a) - rank(b) || a.hp - b.hp || a.cityId - b.cityId);
+  // A city ranged units will wear down to 0 health comes after any that falls, before one that is only holding.
+  const falls = (a: CityAlarm) => Math.min(a.forecast.joinTurns ?? Infinity, a.forecast.turns ?? Infinity, /0 health/.test(a.forecast.short) ? 998 : 999);
+  return out.sort((a, b) => rank(a) - rank(b) || falls(a) - falls(b) || a.hp - b.hp || a.cityId - b.cityId);
 }
 
 /** Cities the map should draw alarmed: the attacked ones (an approaching army only warns in This Turn). */

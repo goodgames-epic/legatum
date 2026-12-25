@@ -28,8 +28,8 @@ describe('shortBlocker', () => {
     expect(shortBlocker('Needs Gunpowder')).toBe('Needs Gunpowder');
     expect(shortBlocker('Needs 80 Gold (20 on hand)')).toBe('Needs 80 Gold');
     expect(shortBlocker('No Iron to spare after your queued orders.')).toBe('No spare Iron');
-    expect(shortBlocker('Units upgrade only in your territory')).toBe('Not in your land');
-    expect(shortBlocker('Inca units must stand in an own city to upgrade.')).toBe('Not in a city');
+    expect(shortBlocker('Units upgrade only in your territory')).toBe('Not in your territory');
+    expect(shortBlocker('Units upgrade only in your own cities')).toBe('Not in a city'); // the core's words too
     expect(shortBlocker('Something else entirely.')).toBe('Not now');
   });
 });
@@ -62,9 +62,36 @@ describe('unitOrbs', () => {
     expect(rest.map((o) => o.key)).toEqual(['pillage', 'explore', 'campaign']);
   });
 
+  it('keeps Fortify beside Found city for a Roman melee unit, and gives a Settler no idle orb but Skip turn (#2431)', () => {
+    const founder = card({ canFound: true, foundLabel: 'Found city', foundBlocked: 'Needs a promotion.' });
+    const soldier = { ...unit, pillage: null, siege_offer: null } as unknown as UnitView;
+    const shown = (c: typeof founder) => splitOrbs(unitOrbs(c, soldier, view)).shown.map((o) => o.label);
+    expect(shown(card({ canFound: true, foundLabel: 'Found city', foundBlocked: null, healOffered: false }))).toEqual(['Found city', 'Explore', 'Fortify', 'Skip turn']);
+    // Blocked, it comes after every order the soldier can do now.
+    expect(shown(founder)).toEqual(['Heal', 'Explore', 'Fortify', 'Skip turn']);
+    const settler = { ...soldier, kind: 'Settler', military: false } as unknown as UnitView;
+    expect(unitOrbs(founder, settler, view).map((o) => o.key)).not.toContain('rest');
+  });
+
   it("offers a campaign member Leave campaign, without repeating the city the status line names", () => {
     const o = unitOrbs(card({ campaignCity: 7, campaignName: 'Sardis' }), unit, view).find((o) => o.key === 'campaign');
     expect(o).toMatchObject({ label: 'Leave campaign' });
     expect(o?.sub).toBeUndefined();
+  });
+
+  it('fills no orb once an online connection is over, and keeps each in its place: a waiting promotion, a Colonia, a last shot', () => {
+    const veteran = { ...unit, pillage: null, siege_offer: null } as unknown as UnitView;
+    for (const [key, extra] of [
+      ['promote', { lead: 'promote' }],
+      ['promote', { lead: 'promote', campaignCity: 7, campaignName: 'Sardis' }],
+      ['found', { lead: 'found', canFound: true, foundLabel: 'Found Colonia', foundBlocked: null }],
+      ['ranged', { doomed: true, lastShot: true }],
+      ['upgrade', { doomed: true, upgradeSavesIt: true, upgrade: { blocker: null } }],
+    ] as const) {
+      const live = unitOrbs(card(extra), veteran, view), over = unitOrbs(card({ ...extra, quiet: true }), veteran, view);
+      expect(live.filter((o) => o.primary).map((o) => o.key)).toEqual([key]);
+      expect(over.filter((o) => o.primary)).toEqual([]);
+      expect(over.map((o) => o.key)).toEqual(live.map((o) => o.key));
+    }
   });
 });

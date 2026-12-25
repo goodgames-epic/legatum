@@ -4,6 +4,7 @@
 
 use legatum_core::data;
 use legatum_core::economy::CityYields;
+use legatum_core::kind_set::KindSet;
 use legatum_core::view::*;
 use legatum_core::*;
 
@@ -242,6 +243,7 @@ impl ViewBuilder {
                     pact: None,
                     exploration: Default::default(),
                     betrayals: Vec::new(),
+                    upkeep_waivers: Vec::new(),
                     queued: vec![],
                     legacy: true,
                     relations: vec![],
@@ -291,7 +293,7 @@ impl ViewBuilder {
                     bankruptcy: None,
                 }
                 .into(),
-                supply: Vec::new(),
+                supply: Default::default(),
                 research: ResearchView {
                     science_conversion: Default::default(),
                     era: 0,
@@ -344,8 +346,7 @@ impl ViewBuilder {
 
     /// `available` follows core's prerequisite + rolling two-era foundation legality.
     fn refresh_research(&mut self) {
-        let known: std::collections::BTreeSet<TechId> =
-            self.view.research.known.iter().copied().collect();
+        let known: KindSet<TechId> = self.view.research.known.iter().copied().collect();
         let era = legatum_core::eras::current_era(&known);
         let option = |t: TechId| {
             let def = legatum_core::eras::tech_def(t);
@@ -742,6 +743,7 @@ impl ViewBuilder {
                         },
                         supply_need: None,
                         resource_blocker: None,
+                        no_room: false,
                         upkeep: None,
                         improvement: None,
                         consumes_population: false,

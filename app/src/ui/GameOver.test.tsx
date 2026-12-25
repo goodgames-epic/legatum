@@ -161,7 +161,8 @@ it('shows an unfinished eliminated empire a labelled Defeat modal with turn, cau
   expect(document.getElementById(dialog.getAttribute('aria-labelledby')!)?.textContent).toBe('Defeat');
   expect(dialog.textContent).toContain('Your empire has fallen');
   expect(dialog.textContent).toContain('Eliminated on turn 7');
-  expect(dialog.textContent).toContain('No cities remain.');
+  // Said once: no second line without a rank at elimination.
+  expect([...dialog.querySelectorAll('.gr-reason p')].map((p) => p.textContent)).toEqual(['Your empire has fallen.']);
   expect(document.activeElement?.textContent).toBe('Watch the rest of the game');
   // Your own leader, drained of colour, under a red ribbon.
   expect(dialog.querySelector('.go-hero .pf')!.classList.contains('fallen')).toBe(true);
@@ -209,14 +210,14 @@ it('names how the game was won: VP target, last team standing, or turn limit', (
   const rival = track(1, 3, true);
   expect(winReason(rival, [rival, track(0, 2, false, true)], 10)).toBe('P1 is the last empire standing.');
   const aztecs = { ...track(2, 3, true), label: 'Aztecs' } as TeamTrack;
-  expect(winReason(aztecs, [aztecs, track(0, 2, false, true)], 10)).toBe('Aztecs are the last empire standing.');
+  expect(winReason(aztecs, [aztecs, track(0, 2, false, true)], 10)).toBe('The Aztecs are the last empire standing.');
   expect(winReason(me, [me, track(1, 3, true)], 10)).toBe('You had the most VP at the turn limit.');
   const done = track(0, 10, true, true);
   expect(winReason(done, [done, track(1, 3, true)], 10)).toBe('You held the 10 VP target for 10 turns.');
   expect(winReason(done, [done, track(1, 3, true)], 5)).toBe('You held the 10 VP target for 5 turns.');
   const reason = "Ada holds the last capital: every rival's capital has fallen";
-  expect(winReason(done, [done, track(1, 3, true)], 10, reason)).toBe("You hold the last original capital: every rival's has been taken or destroyed.");
-  expect(winReason(rival, [rival, track(0, 2, true, true)], 10, reason)).toBe("P1 holds the last original capital: every rival's has been taken or destroyed.");
+  expect(winReason(done, [done, track(1, 3, true)], 10, reason)).toBe("You won. Every rival's original capital has been taken or destroyed.");
+  expect(winReason(rival, [rival, track(0, 2, true, true)], 10, reason)).toBe("P1 won. Every rival's original capital has been taken or destroyed.");
   // The GameWon reason decides: a team over its target at the turn limit had not finished holding.
   expect(winReason(done, [done, track(1, 3, true)], 10, 'Ada held 10 of 10 VP for 10 turns')).toBe('You held the 10 VP target for 10 turns.');
   expect(winReason(done, [done, track(1, 3, true)], 10, 'Ada has the most VP (11) at the turn limit')).toBe('You had the most VP at the turn limit.');
@@ -841,11 +842,33 @@ it('in a Blitz score game, the report legend lists final scores in score order a
     finished: true,
     winner: scoredPlayers[0]!.team,
     players: scoredPlayers,
+    history: { ...base.history!, chronicle: [{ kind: 'Won' as const, turn: 40, team: scoredPlayers[0]!.team, reason: 'You has the highest score (1200) at the turn limit' }] },
   };
-  act(() => useGame.setState({ views: [blitzView], outcomeDismissed: false, outcomeStage: 'report' }));
+  // The end screen: the table has every total, so the parts under it repeat none.
+  act(() => useGame.setState({ views: [blitzView], outcomeDismissed: false, outcomeStage: 'reveal' }));
+  expect([...host.querySelectorAll('.gr-table b')].map((b) => b.getAttribute('aria-label')).slice(0, 2)).toEqual(['1,200 points', '800 points']);
+  expect([...host.querySelectorAll('[data-testid="score-breakdown"] li')].map((li) => li.textContent)).toEqual(['You · 12 cities: 1,200']);
+
+  act(() => useGame.setState({ outcomeStage: 'report' }));
   const report = host.querySelector('[data-testid="postgame-report"]')!;
   const values = [...report.querySelectorAll('.pg-legend .pg-key b')].map((b) => b.textContent);
   expect(values.slice(0, 3)).toEqual(['1,200', '800', '500']);
   expect(report.textContent).not.toContain('Target 10 VP');
-  expect(report.querySelector('.pg-note')!.textContent).toContain('Decided on score');
+  expect(report.querySelector('.pg-note')!.textContent).toContain('The score decided the game');
+
+  // The same game won early on a VP hold: the target it was won on shows, and the note does not credit the score.
+  const held = { ...blitzView, history: { ...blitzView.history, chronicle: [{ ...blitzView.history.chronicle[0]!, reason: 'You held 10 of 10 VP for 10 turns' }] } };
+  act(() => useGame.setState({ views: [held] }));
+  expect(report.textContent).toContain('Target 10 VP');
+  expect(report.querySelector('.pg-note')!.textContent).toMatch(/^Final scores are on the right\./);
+});
+
+it('lists the winner above you when the win was not on VP', () => {
+  const v = useGame.getState().views![0];
+  const rival = v.standings.find((s) => s.team !== v.team)!.team;
+  const standings = v.standings.map((s) => ({ ...s, vp: s.team === rival ? 3 : s.team === v.team ? 8 : 0 }));
+  const names = () => [...host.querySelectorAll('.gr-table .go-name')].map((n) => n.textContent);
+  act(() => useGame.setState({ views: [{ ...v, standings, winner: rival }], outcomeDismissed: false }));
+  expect(names()[1]).toBe('You');
+  expect(host.querySelector('.gr-table .go-row')!.classList.contains('win')).toBe(true);
 });

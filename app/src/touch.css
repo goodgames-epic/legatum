@@ -19,12 +19,14 @@
 .map-touch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .map-touch-card p { margin: 8px 0; font-size: 13px; }
 .map-touch-card .confirm-order { width: 100%; }
-/* Confirm stays in view while the forecast scrolls under it (UI review, PR 157: at 1000x600 it fell below the card's fold). */
-.map-touch-card .confirm-order { position: sticky; bottom: 0; z-index: 1; box-shadow: 0 6px 0 var(--tip-bg), 0 -6px 12px var(--tip-bg); }
-/* The Settle site card's "Preview move" stays in view while the site's explanation scrolls (#1541). A sticky footer, not a
-   shadow (.btn's clip-path clips shadows), covers the card's 12px bottom padding so no scrolled text shows under the button. */
-.map-touch-card .settle-preview { position: sticky; bottom: -12px; z-index: 1; padding: 8px 0 12px; background: var(--tip-bg); }
-.map-touch-card .settle-preview:last-child { margin-bottom: -12px; }
+/* Confirm (UI review, PR 157) and the Settle site card's "Preview move" (#1541) stay in view while the text scrolls: at the
+   card's foot, then at its top once you read past them. A sticky bar, not a shadow (.btn.primary's clip-path clips shadows),
+   covers the card's 12px padding so no scrolled text shows around the button (#2696). */
+.map-touch-card :is(.touch-card-foot, .settle-preview) { position: sticky; top: -12px; bottom: -12px; z-index: 1; padding: 8px 0 12px; background: var(--tip-bg); }
+.map-touch-card :is(.touch-card-foot, .settle-preview):last-child { margin-bottom: -12px; }
+/* Between paragraphs the footer's padding takes the place of their 8px margins, so the card stays about as short as with a bare button. */
+.map-touch-card p + .touch-card-foot { margin-top: -8px; }
+.map-touch-card .touch-card-foot:has(+ p) { margin-bottom: -8px; }
 .map-touch-card .settle-preview .btn { width: 100%; }
 /* The summary above Confirm already gives the head: the full card below starts at the sides. */
 .map-touch-card .forecast .forecast-head { display: none; }
@@ -93,9 +95,12 @@
   .topbar .research-chip { flex: 1; gap: 8px; }
   .research-chip .muted { display: none; }
   .research-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .research-chip { flex-wrap: wrap; align-content: center; }
+  /* The turn cell is 44px tall here: centre its row of words, still lined up by baseline. */
+  .topbar .turn { display: inline-grid; grid-auto-flow: column; align-content: center; }
+  /* The treasury warning is 44px tall here too. */
+  .topbar .gold-warning { display: inline-grid; align-content: center; }
   .left-dock { width: min(320px, calc(100vw - 32px)); display: flex; flex-direction: column; align-items: stretch; }
-  .selection-close { flex: none; align-self: flex-start; margin-bottom: 8px; background: var(--panel); }
+  .left-dock > .selection-close { flex: none; align-self: flex-start; margin-bottom: 8px; background: var(--panel); border-color: var(--rule); }
   .left-dock > .panel { min-height: 0; overflow: auto; }
   .left-dock .unit-panel { position: static; display: block; width: 100%; padding-top: 12px; }
   .left-dock .unit-panel .up-stats { display: flex; height: auto; margin-top: 12px; border: 0; }
@@ -105,14 +110,19 @@
   .actions { gap: 8px; padding: 12px; }
   .act-wrap { max-width: 100%; }
   .act { white-space: normal; }
+  /* Each order has its ⓘ beside it: the unit panel drops its key hints, and a pair keeps its labels whole and wraps when it must. */
+  .game .refined-unit-panel .act .kbd { display: none; }
+  .game .refined-unit-panel .act-pair { flex-wrap: wrap; }
+  .game .refined-unit-panel .act-pair .act-wrap { min-width: max-content; }
+  .game .refined-unit-panel .act-pair .act-wrap .act { flex: 1 1 auto; width: auto; }
   .seatbar { max-height: calc(55% - 16px); overflow: auto; bottom: max(16px, env(safe-area-inset-bottom)); }
   .vp:not(.open) { max-height: calc(45% - 88px); }
-  :root .touch-turn-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px; position: sticky; bottom: 0; background: var(--panel); z-index: 1; }
+  :root .touch-turn-controls { display: grid; grid-template-columns: auto auto; gap: 8px; padding: 12px 8px; position: sticky; bottom: 0; background: var(--panel); z-index: 1; }
   .touch-turn-controls .btn { padding: 12px 8px; min-height: 52px; }
   :root .seatbar > .ready-anyway { display: none; }
   .seatbar > .cta.ready, .seatbar > .cta.waiting { display: none; }
   .city-list-items { max-height: 200px; }
-  .cp-meta { flex-wrap: wrap; }
+  .city-panel .cp-meta { flex-wrap: wrap; }
   .cp-yields { flex-wrap: wrap; }
   .cp-yield { flex: 1 0 44px; }
   .menu-pop { max-height: calc(100dvh - 64px); overflow: auto; }
@@ -162,14 +172,28 @@
 }
 /* Compact game overlay reservations, independent of celebration component styling. */
 @media (max-width: 1280px) { .game { --story-left: 352px; } }
-@media (max-width: 960px) {
-  .game { --race-top: calc(var(--hud-height) + 8px); --race-width: calc(100% - 16px); --story-left: 8px; --story-right: 8px; --story-top: calc(var(--race-top) + 108px); }
-  .game .advisor-card, .game .report { width: calc(100% - 16px); }
-  .game .advisor-card { top: var(--story-top); left: var(--story-left); transform: none; }
-  .game:has(.advisor-card):has(.city-panel) .left-dock { top: calc(var(--hint-bottom, var(--story-top)) + 8px); }
-  .game .report { max-height: calc(100% - var(--story-top) - 16px); }
-  .game .left-dock { top: var(--story-top); }
+/* Up to 960 px no free column is left between an open panel and the Victory race sidebar: a story card spans the map
+   beside the sidebar and the panel opens under it, and the turn report opens in the panel's place. */
+@media (min-width: 700px) and (max-width: 960px) {
+  .game { --story-left: 16px; }
+  .game .report { left: var(--story-left); right: auto; width: var(--dock-width); }
+  .game:has(.report) .left-dock { visibility: hidden; }
   .game:has(.moment-card) .left-dock { top: calc(var(--story-top) + var(--moment-lane-height, 0px) + 8px); }
+  /* The report stops above the minimap, as the panel does. A short window has no height for that: the report takes the
+     whole column there and hides the minimap too, never leaving a strip of it. The two queries are exact opposites: at browser
+     zoom a window can be 700.5 px tall, which "max-height: 700px" would miss. */
+  @media (min-height: 701px) {
+    .game .report { max-height: calc(100% - var(--story-top) - var(--report-drop, 0px) - var(--lens-height, 260px) - var(--lens-bottom) - 12px); }
+    .game:has(.fight-strip) .report { max-height: calc(100% - var(--story-top) - var(--moment-lane-height, 0px) - var(--report-drop, 0px) - var(--lens-height, 260px) - var(--lens-bottom) - 20px); }
+    .game:has(.moment-card) .report { max-height: calc(100% - var(--story-top) - var(--moment-lane-height, 0px) - var(--lens-height, 260px) - var(--lens-bottom) - 20px); }
+  }
+  @media not all and (min-height: 701px) {
+    .game:has(.report) .minimap { visibility: hidden; }
+  }
+  /* A card over an open panel leaves it little height: each loss already opens its own tile, so its button goes. */
+  .game .losses-card footer { display: none; }
+  /* With a panel open a rival's notice shows at the foot of the map, clear of the panel's title and close button. */
+  .game:has(.left-dock :is(.city-panel, .unit-panel)) .toast.era-notice { top: auto; bottom: var(--lens-bottom); }
 }
 /* A greyed-out map action says why on its own line under the buttons (a touch has no hover). */
 .map-context-actions .map-context-why { flex-basis: 100%; margin: 0; }

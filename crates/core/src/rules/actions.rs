@@ -30,7 +30,7 @@ pub fn scorched_earth_blocker(state: &GameState, p: PlayerId) -> Option<String> 
     let (standing, _, _) = goals::scorched_earth_counts(state, p);
     if standing < goals::RUSSIA_SCORCHED_EARTH_MIN_IMPROVEMENTS {
         return Some(format!(
-            "Scorched Earth requires {} owned tile improvements (currently {standing})",
+            "Scorched Earth needs {} tile improvements. You have {standing}.",
             goals::RUSSIA_SCORCHED_EARTH_MIN_IMPROVEMENTS
         ));
     }
@@ -701,7 +701,7 @@ pub struct ColoniaFoundersView {
     /// The highest level among the empire's melee units.
     pub best: u8,
     /// Melee veterans of that level, in id order: each founds the Colonia on a site beside a
-    /// rival's border.
+    /// rival's border. Wounded ones are included, though founding takes full health.
     pub founders: Vec<UnitId>,
 }
 

@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { FixtureClient } from './test/fixtureEngine';
 import { siegeFixture } from './test/siegeFixture';
+import { playAs } from './test/playAs';
 import { alarmedCities, captureForecast, citiesUnderAttack, cityHits, forceText } from './siege';
 import { pendingDecisions, nextDecision } from './turnFlow';
 import { contextFromViews, formatEvents, groupLines } from './format';
-import { fromOffset } from './hex';
+import { distance, fromOffset } from './hex';
 import { useGame } from './store';
 import { whoLine } from './ui/SiegeAlerts';
 import { unitStatsFor } from './data';
 import { damage, mountedCityPenalty, unitAttackStrength } from './combat';
-import type { Event, PlayerView, UnitKind, UnitView } from './types';
+import type { Event, Faction, PlayerView, UnitKind, UnitView } from './types';
 
 function setup() {
   const client = new FixtureClient();
@@ -40,6 +41,26 @@ describe('cities under attack', () => {
     expect(alarms[0]).toMatchObject({ kind: 'attack', cityId: own, name: 'Waypost Seven', hp: 120, maxHp: 200, attackedLastTurn: true, force: '3 Spearmen' });
     expect(alarms[0].attackers).toHaveLength(3);
     expect(alarmedCities(alarms).get(own)).toBeDefined();
+  });
+
+  it('lists the soonest to fall first at the same danger level, whatever their health', () => {
+    const { fixture } = siegeFixture({ alarms: 4 });
+    fixture.cities.find((c) => c.name === 'Granary Bend')!.hp = 100;
+    const client = new FixtureClient();
+    client.load(JSON.stringify(fixture));
+    const alarms = citiesUnderAttack(client.view(0), null);
+    expect(alarms).toHaveLength(4);
+    const level = (name: string) => alarms.find((a) => a.name === name)!.forecast.level;
+    expect(level('Copper Hill')).toBe(level('Granary Bend'));
+    expect(alarms.map((a) => a.name)).toEqual(['Waypost Seven', 'Copper Hill', 'Granary Bend', 'Northwatch']);
+    // Archers alone never take a city, but one they will wear down to 0 health still comes before one that is only holding.
+    fixture.cities.find((c) => c.name === 'Granary Bend')!.hp = 150;
+    const hill = fixture.cities.find((c) => c.name === 'Copper Hill')!;
+    for (const u of fixture.units) if (u.owner === 1 && distance(u.pos, hill.pos) <= 1) u.kind = 'Archer';
+    client.load(JSON.stringify(fixture));
+    const worn = citiesUnderAttack(client.view(0), null);
+    expect(worn.find((a) => a.name === 'Copper Hill')!.forecast.short).toMatch(/0 health in/);
+    expect(worn.map((a) => a.name)).toEqual(['Waypost Seven', 'Copper Hill', 'Granary Bend', 'Northwatch']);
   });
 
   it('is quiet with no enemy near and no damage last turn', () => {
@@ -361,8 +382,8 @@ describe('the turn report line', () => {
     const meleeHit = battle(attackers[0], 10, 200, { ranged: false, damage_to_attacker: 12 });
     const meleeLines = formatEvents([meleeHit], contextFromViews(before, after));
     const meleeCombat = meleeLines.find((l) => l.category === 'combat')!;
-    expect(meleeCombat.text).toContain('defender −10 Walls, attacker −12 health (169 Walls left)');
-    expect(meleeCombat.hp).toEqual([{ text: '−10 Walls', tone: 'bad' }, { text: '−12 health', tone: 'good' }]);
+    expect(meleeCombat.text).toContain(` −12 health, ${after.cities.find((c) => c.id === (meleeHit as { defender: { city: number } }).defender.city)!.name} −10 Walls (169 Walls left)`);
+    expect(meleeCombat.hp).toEqual([{ text: '−12 health', tone: 'good' }, { text: '−10 Walls', tone: 'bad' }]);
 
     // Combined melee assault fully absorbed by Walls.
     const combined = formatEvents([battle(attackers[0], 6, 200), battle(attackers[1], 4, 200)], contextFromViews(before, after));
@@ -577,7 +598,17 @@ describe('a threat before any hit lands (#1665)', () => {
     const alarm = citiesUnderAttack(ranger, null)[0];
     expect(alarm.forecast.text).toBe('Could drop to 0 health next turn if attacked; no melee unit to take it yet');
     expect(alarm.forecast.short).toBe('could reach 0 health next turn');
-    expect(whoLine(alarm)).toMatch(/^2 Archers from \S+ can hit the city for about \d+ health a turn\.$/);
+    expect(whoLine(alarm)).toMatch(/^2 Archers from (?:the )?\S+ can hit the city for about \d+ health a turn\.$/);
+  });
+
+  it('says "the" before a people', () => {
+    const { view } = setup();
+    const near = variant(view, { keep: 0, hp: 30, wallsHp: 0, attackedLastTurn: false, add: [{ kind: 'Archer', at: [5, 5] }, { kind: 'Archer', at: [4, 4] }] });
+    const from = (faction: Faction) => whoLine(citiesUnderAttack(playAs(near, citiesUnderAttack(near, null)[0].attackers[0].owner, faction), null)[0]);
+    expect(from('Mongols')).toMatch(/^2 Archers from the Mongols can hit /);
+    // The heading is a label: the name alone.
+    expect(citiesUnderAttack(playAs(near, citiesUnderAttack(near, null)[0].attackers[0].owner, 'Mongols'), null)[0].fromLabel).toBe('Mongols');
+    expect(from('Rome')).toMatch(/^2 Archers from Rome can hit /);
   });
 
   it('keeps the observed wording once a hit has landed', () => {

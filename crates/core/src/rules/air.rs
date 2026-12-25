@@ -16,7 +16,7 @@
 //! - `Order::UpgradeAircraft`: upgrade a based aircraft to its newest researched form (a Biplane
 //!   to a Fighter or a Bomber, the player's choice; a Fighter or Bomber to its Stealth form).
 //!
-//! A Fighter on guard intercepts: a strike on a tile within `data::FIGHTER_RANGE` of an enemy
+//! A Fighter on guard intercepts: a strike on a tile within `data::fighter_guard_radius` of an enemy
 //! Fighter's city does not land. Strikes are taken in aircraft-id order and each Fighter intercepts
 //! one per turn, lowest id first; the striker and the Fighter then trade damage like a melee
 //! exchange (the striker's strength against the Fighter's). A Fighter with a valid strike order has
@@ -1450,11 +1450,13 @@ mod tests {
         // The second Bomber's strike landed on the city: one interception per Fighter per turn.
         assert!(next.cities[&b].hp < 200);
         assert_eq!(plane_hp(&next, second), Some(100));
-        // A Fighter within 4 hexes of the target protects it; one farther away does not.
+        // A Fighter within its guard radius of the target protects it; one farther away does not.
         let mut far = s.clone();
         far.aircraft.retain(|p| p.kind != UnitKind::Fighter);
         let c = city(&mut far, 1, hex(11, 9), 2);
-        assert!(hex(11, 9).distance(hex(7, 4)) > crate::data::FIGHTER_RANGE);
+        assert!(
+            hex(11, 9).distance(hex(7, 4)) > crate::data::fighter_guard_radius(UnitKind::Fighter)
+        );
         base_new(&mut far, c, UnitKind::Fighter);
         let (hit, _) = resolve_tactical_turn(&far, &strike(first, hex(7, 4)));
         assert!(
@@ -1597,6 +1599,10 @@ mod tests {
         let duel = f.air_defence.expect("the forecast shows the Air Defence");
         assert!(duel.expected_damage_to_attacker > 0);
         assert!(duel.interceptor_strength > 0 && duel.striker_strength > 0);
+        // Each strength comes with the parts it is made of.
+        let sum = |parts: &[(String, i32)]| parts.iter().map(|p| p.1).sum::<i32>();
+        assert_eq!(sum(&duel.interceptor_parts), duel.interceptor_strength);
+        assert_eq!(sum(&duel.striker_parts), duel.striker_strength);
         assert!(forecast(&s, stealth).air_defence.is_none());
     }
 
@@ -1610,7 +1616,10 @@ mod tests {
         let view = crate::player_view(&s, P0);
         let f = crate::forecast_attack_mode(&view, plane, hex(6, 4), crate::AttackMode::Ranged)
             .expect("a forecast");
-        assert_eq!(f.attacker_strength.total, crate::data::era_scaled(64, 6));
+        assert_eq!(
+            f.attacker_strength.total,
+            crate::data::unit_stats(UnitKind::Bomber).ranged
+        );
         assert!(
             f.ranged && f.expected_damage_to_attacker == 0 && f.expected_damage_to_defender > 0
         );
@@ -2739,6 +2748,114 @@ mod tests {
         assert_eq!(find(&next, p_evac).unwrap().city, city_b);
     }
 
+    /// The royal tomb takes the city's Production, but a Settler already paid for still completes and
+    /// takes its citizen (#2788).
+    #[test]
+    fn projected_raze_lost_aircraft_counts_a_covered_settler_while_the_tomb_is_built() {
+        for covered in [true, false] {
+            let (mut s, _home, _enemy) = arena();
+            s.player_mut(P0).faction = crate::Faction::Egypt;
+            s.player_mut(P0).tomb_work = true;
+            let source = city(&mut s, 0, hex(6, 2), 2);
+            base_new(&mut s, source, UnitKind::Bomber);
+            let bomber = s.aircraft.last().unwrap().id;
+            let settler = crate::ProductionItem::Unit {
+                unit: UnitKind::Settler,
+            };
+            let cost = crate::economy::city_production_cost(&s, &s.cities[&source], settler);
+            {
+                let c = s.cities.get_mut(&source).unwrap();
+                c.founder = P1;
+                c.original_capital = false;
+                c.resistance = 0;
+                c.producing = Some(settler);
+                c.production_stored = if covered { cost } else { cost - 1 };
+            }
+            let view = crate::view::player_view(&s, P0);
+            let raze = vec![Order::Raze {
+                city: source,
+                razing: true,
+            }];
+            let (next, _) = crate::resolve_turn(&s, &orders(0, raze.clone()));
+            let lost: Vec<UnitId> = find(&next, bomber)
+                .is_none()
+                .then_some(bomber)
+                .into_iter()
+                .collect();
+            assert_eq!(lost.is_empty(), !covered);
+            assert_eq!(
+                crate::rules::cities::projected_raze_lost_aircraft(&s, P0, source, &raze),
+                lost,
+                "live, covered: {covered}"
+            );
+            assert_eq!(
+                crate::rules::cities::projected_raze_lost_aircraft_from_view(&view, source, &raze),
+                lost,
+                "view, covered: {covered}"
+            );
+        }
+    }
+
+    /// A queued Royal Tomb Build or Pause resolves before cities, so both live and view raze
+    /// forecasts must match the resolved turn (#2810).
+    #[test]
+    fn projected_raze_lost_aircraft_matches_queued_tomb_build_and_pause() {
+        for (start_working, order_build) in [(false, true), (true, false)] {
+            let (mut s, _home, _enemy) = arena();
+            s.player_mut(P0).faction = crate::Faction::Egypt;
+            s.player_mut(P0).tomb_work = start_working;
+            let source = city(&mut s, 0, hex(6, 2), 2);
+            base_new(&mut s, source, UnitKind::Bomber);
+            let bomber = s.aircraft.last().unwrap().id;
+            let settler = crate::ProductionItem::Unit {
+                unit: UnitKind::Settler,
+            };
+            let cost = crate::economy::city_production_cost(&s, &s.cities[&source], settler);
+            {
+                let c = s.cities.get_mut(&source).unwrap();
+                c.founder = P1;
+                c.original_capital = false;
+                c.resistance = 0;
+                c.producing = Some(settler);
+                // 1 short of cost: finishes when tomb is paused, waits when tomb is built.
+                c.production_stored = cost - 1;
+            }
+            let view = crate::view::player_view(&s, P0);
+            let turn_orders = vec![
+                Order::Action {
+                    action: crate::orders::Action::Tomb { build: order_build },
+                },
+                Order::Raze {
+                    city: source,
+                    razing: true,
+                },
+            ];
+            let (next, _) = crate::resolve_turn(&s, &orders(0, turn_orders.clone()));
+            let lost: Vec<UnitId> = find(&next, bomber)
+                .is_none()
+                .then_some(bomber)
+                .into_iter()
+                .collect();
+            // Build stops production -> Settler waits -> pop stays 2 -> bomber survives.
+            // Pause restores production -> Settler completes -> pop drops to 1 -> raze destroys bomber.
+            assert_eq!(lost.is_empty(), order_build);
+            assert_eq!(
+                crate::rules::cities::projected_raze_lost_aircraft(&s, P0, source, &turn_orders),
+                lost,
+                "live, start_working={start_working}, order_build={order_build}"
+            );
+            assert_eq!(
+                crate::rules::cities::projected_raze_lost_aircraft_from_view(
+                    &view,
+                    source,
+                    &turn_orders,
+                ),
+                lost,
+                "view, start_working={start_working}, order_build={order_build}"
+            );
+        }
+    }
+
     #[test]
     fn projected_raze_lost_aircraft_live_and_view_match_queued_aircraft_purchase() {
         let (mut s, home, _enemy) = arena();
@@ -2935,36 +3052,8 @@ mod tests {
     }
 
     fn wide_arena() -> (GameState, CityId) {
-        let setup = crate::GameSetup {
-            seed: 7,
-            width: 40,
-            height: 16,
-            players: [0u8, 1]
-                .iter()
-                .enumerate()
-                .map(|(i, t)| crate::PlayerSetup {
-                    name: format!("P{i}"),
-                    faction: Faction::Switzerland,
-                    team: TeamId(*t),
-                    is_human: false,
-                    difficulty: Default::default(),
-                    search: false,
-                    experimental: false,
-                })
-                .collect(),
-            turn_limit: Some(150),
-            legacy_all_war: false,
-            ai_alliances: false,
-            barbarians: false,
-            rule_experiments: Default::default(),
-            deals: false,
-            blitz: false,
-        };
-        let mut s =
-            crate::game::blank_game(&setup, crate::state::Map::new(40, 16, Terrain::Grassland));
-        for relation in &mut s.diplomacy.as_mut().unwrap().relations {
-            relation.state = crate::diplomacy::RelationState::War;
-        }
+        let seats = [(Faction::Switzerland, 0), (Faction::Switzerland, 1)];
+        let mut s = crate::rules::test_support::war_game(7, 40, 16, &seats);
         let a = city(&mut s, 0, hex(2, 8), 3);
         (s, a)
     }
@@ -3182,8 +3271,8 @@ mod tests {
             "Air Defence must intercept Jet Bomber at distance 16: {events:?}"
         );
 
-        // 2. Jet Fighter intercepts Jet Bomber at distance 16 within guard radius 4, not at 5.
-        for (guard_dist, should_intercept) in [(4, true), (5, false)] {
+        // 2. Jet Fighter intercepts Jet Bomber at distance 16 within guard radius 6, not at 7.
+        for (guard_dist, should_intercept) in [(6, true), (7, false)] {
             let mut s = game(&[0, 1]);
             s.map = crate::state::Map::new(28, 8, Terrain::Grassland);
             let base_hex = hex(2, 4);
@@ -3207,8 +3296,8 @@ mod tests {
             );
         }
 
-        // 3. Stealth Fighter intercepts Stealth Bomber at distance 20 within guard radius 5, not at 6.
-        for (guard_dist, should_intercept) in [(5, true), (6, false)] {
+        // 3. Stealth Fighter intercepts Stealth Bomber at distance 20 within guard radius 7, not at 8.
+        for (guard_dist, should_intercept) in [(7, true), (8, false)] {
             let mut s = game(&[0, 1]);
             s.map = crate::state::Map::new(32, 8, Terrain::Grassland);
             let base_hex = hex(2, 4);

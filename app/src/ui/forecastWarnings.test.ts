@@ -29,6 +29,22 @@ it('warns when a visible barbarian can reach a civilian before a distant capture
   v.units[v.units.length - 1].owner = enemy.id;
   expect(civilianCaptureRace(v, mover, target, 2)).toBeNull();
 });
+it("the capture race calls a stranger's unit by its plain kind, and a met people's by its own name (#2805)", async () => {
+  const client = new FixtureClient();
+  await client.newGame(await client.standardSetup('42', 'Switzerland', 'India', 'Ada', 'Bo'));
+  const v = client.view(0);
+  const mover = v.units.find((u) => u.owner === v.me && u.military)!;
+  const target = { q: 5, r: 5 };
+  const rival = v.players.find((p) => p.team !== v.team)!;
+  rival.faction = 'Rome';
+  v.units.push({ ...mover, id: 900, owner: 255, kind: 'Settler', military: false, pos: target });
+  v.units.push({ ...mover, id: 901, owner: rival.id, kind: 'Phalangite', military: true, pos: { q: 4, r: 5 } });
+  v.diplomacy.met = [rival.team];
+  expect(civilianCaptureRace(v, mover, target, 2)).toContain(': Legionary is already next to it');
+  v.diplomacy.met = [];
+  v.diplomacy.relations = [];
+  expect(civilianCaptureRace(v, mover, target, 2)).toContain(': Phalangite is already next to it');
+});
 beforeEach(async () => {
   const client = new FixtureClient();
   await client.newGame(await client.standardSetup('42', 'Switzerland', 'India', 'Ada', 'Bo'));
@@ -143,11 +159,11 @@ describe('city production warnings', () => {
 
   it('explains population and blocked spawn stalls', () => {
     expect(productionStallText({ kind: 'Population', required: 2, available: 1 })).toBe(
-      'Build stalled: This build needs population 2 (1 after growth next turn). Its progress stays banked; grow the city or choose another build.');
+      'Build stalled: This build needs population 2 (1 after growth next turn). Its progress is kept; grow the city or choose another build.');
     expect(productionStallText({ kind: 'Population', required: 2, available: 1 }, { kind: 'Unit', unit: 'Settler' })).toBe(
-      'Build stalled: Settler needs population 2 (1 after growth next turn). Its progress stays banked; grow the city or choose another build.');
+      'Build stalled: Settler needs population 2 (1 after growth next turn). Its progress is kept; grow the city or choose another build.');
     expect(productionStallText({ kind: 'Population', required: 2, available: 1 }, { kind: 'Unit', unit: 'Spearman' }, 'Russia')).toBe(
-      'Build stalled: Spearman needs population 2 (1 after growth next turn). Its progress stays banked; grow the city or choose another build.');
+      'Build stalled: Spearman needs population 2 (1 after growth next turn). Its progress is kept; grow the city or choose another build.');
     expect(productionStallText({ kind: 'SpawnBlocked' })).toBe(
       'Build stalled: no room for the new unit. Move a unit away from the city.');
     expect(productionStallText(null)).toBeNull();
@@ -227,7 +243,7 @@ describe('city strike forecast', () => {
   it('says the city fires back, how hard, and at whom, with both breakdowns', () => {
     const w = cityStrikeWarning(f, 'Redoubt', 'Spearman')!;
     expect(w.text).toBe('Redoubt will fire back: −21 health to your Spearman. It fires at the unit with the least health in range.');
-    expect(w.details).toContain('City 16 (City 10, Population +6) vs your defence 16 (Spearman 20, Wounded −4)');
+    expect(w.details).toContain('The city fires with 16 (City 10, Population +6) against your 16 (Spearman 20, Wounded −4).');
     expect(w.deadly).toBe(false);
   });
   it('warns when the shot could destroy the attacker, and is silent without a shot', () => {
@@ -281,7 +297,7 @@ describe('walled city fire folded into the forecast (playtest-6 H1)', () => {
     expect(out.walls).toBe(exactOdds(20, 26, 100, 200, false, 50).expToDef);
     expect(out.dealt).toBe(0);
     expect(wallsLine(walled, 'Athens', 'Archer', 1, out.walls)?.text)
-      .toBe(`Walls I take this hit at half damage: ${out.walls} damage, or ${out.walls * 2} with Siege.`);
+      .toBe(`Level I Walls halve this hit: ${out.walls} damage, or ${out.walls * 2} with Siege.`);
     const attacker = view.units.find((u) => u.owner === view.me && u.military)!;
     const target = neighbors(attacker.pos)[0];
     view.units = [attacker];
@@ -317,8 +333,8 @@ describe('garrisoned city forecasts (core combat::city_tile_defender)', () => {
   it('says city damage can overflow into the garrison', () => {
     const f = { ...base, garrison: { unit: 9, owner: 1, kind: 'Archer' as const, hp: 100, shielded: true } };
     expect(garrisonHeadline(f, view, 'Epoch', false)).toBe(
-      'Epoch absorbs damage first. The hit that empties its health carries on to the Archer garrison with the part of its damage the city did not absorb; later hits strike the garrison in full. A melee attacker captures if the garrison falls.');
-    expect(garrisonHeadline({ ...f, ranged: true }, view, 'Epoch', true)).toBe('Epoch absorbs damage first. The hit that empties its health carries on to the Archer garrison with the part of its damage the city did not absorb; later hits strike the garrison in full. Ranged fire cannot capture.');
+      'Epoch takes damage first, then its Archer garrison. A melee attacker captures if the garrison falls.');
+    expect(garrisonHeadline({ ...f, ranged: true }, view, 'Epoch', true)).toBe('Epoch takes damage first, then its Archer garrison.');
     expect(forecastWinLabel(f, true, false, false)).toBe('drop it to 0 health');
   });
 
@@ -355,7 +371,7 @@ it('shows a queued three-unit counterattack split and full cost when alone', () 
   const partners = [{ unit: second.id, forecast: f }, { unit: third.id, forecast: f }];
   // With every partner's forecast the share is exact: 30 split 3 ways, and this unit (lowest id of three equals) is the strongest.
   const shared = forecastModel(f, false, view, attacker, target, orders, null, partners);
-  expect(shared.counterText).toBe('2 other units also attack, so you share the counterattack. You lose 10 health, not 30.');
+  expect(shared.counterText).toBe('2 other units also attack, so you share the counterattack: 10 health, not 30.');
   expect(shared.taken).toBe(10);
   expect(shared.hpAfter).toBe(90);
   const alone = forecastModel(f, false, view, attacker, target, []);
@@ -409,12 +425,12 @@ it('a hit the Walls absorb leaves the city health whole, and an intercepted stri
   const m = forecastModel(f, true, view, attacker, target, []);
   expect(m.wallsLoss).toBe(24);
   expect(m.defAfter).toBe(150);
-  expect(m.headline.detail).toMatch(/loses 24 Alpine Redoubt/);
+  expect(m.headline.detail).toMatch(/'s Alpine Redoubt loses 24 health/);
   expect(m.headline.detail).not.toMatch(/city health/);
   // Part through: 30 dealt, 24 to the Walls, 6 to the health.
   const through = forecastModel({ ...f, expected_damage_to_defender: 30 }, true, view, attacker, target, []);
   expect(through.defAfter).toBe(144);
-  expect(through.headline.detail).toMatch(/loses 24 Alpine Redoubt and 6 city health/);
+  expect(through.headline.detail).toMatch(/'s Alpine Redoubt loses 24 health and the city loses 6 health/);
   // Air Defence meets the strike: nothing lands, on the Walls or the health.
   const met = forecastModel({ ...f, air_defence: { interceptor_strength: 40, striker_strength: 30, expected_damage_to_attacker: 18, loss_chance: 0 } },
     true, view, attacker, target, []);
@@ -465,8 +481,8 @@ it('the Walls pool with the other attacks queued on the city, as its health does
   const both = forecastModel(f, false, view, attacker, target, [], pooled);
   expect(both.wallsLoss).toBe(32);
   // The headline is the whole assault, not this attack alone (#2114 review).
-  expect(both.headline.detail).toBe('Your attacks take 32 Alpine Redoubt.');
-  expect(alone.headline.detail).toMatch(/loses 16 Alpine Redoubt/);
+  expect(both.headline.detail).toBe('Your attacks take 32 health from the Alpine Redoubt.');
+  expect(alone.headline.detail).toMatch(/'s Alpine Redoubt loses 16 health/);
 });
 
 it('words the whole fight at a city from core numbers: city, garrison, capture, you', () => {
@@ -493,6 +509,10 @@ it('words the whole fight at a city from core numbers: city, garrison, capture, 
   const shot = assaultSummary({ ...a, can_capture: false, attacks: 1, garrison: null, city_hp_after: 12 }, 'Lugano', null);
   expect(shot.capture).toBe('A shot cannot capture a city. After this turn Lugano keeps 12 health.');
   expect(shot.rows.map((r) => r.key)).toEqual(['city']);
+  // A garrison nothing reaches is not said to "survive" (#2696).
+  const safe = { ...a, garrison: { ...a.garrison, hp_after: 100 } };
+  expect(assaultSummary(safe, 'Lugano', 'Spearman').capture).toBe('Lugano is not captured this turn: its Spearman garrison takes no damage.');
+  expect(assaultSummary({ ...safe, can_capture: false }, 'Lugano', 'Spearman').capture).toBe("A shot cannot capture a city. Lugano's Spearman garrison takes no damage.");
 });
 
 it('knows which captures are Celtic sacks: not a city the Celts founded, not an original capital (#2180)', () => {
@@ -517,6 +537,8 @@ it('says who does what in a pooled city assault, air strikes included (#2106)', 
   const N = (k: string) => k;
   // Resolution order: air and ranged before melee.
   expect(assaultShareLines(a, 'Berea', L, N)).toEqual(['Bomber: −40 Walls', 'Bomber: −40 Walls', 'Bomber: stopped by Air Defence', 'Tank: −25 city health']);
+  // A teammate's strike could meet it first (#2539).
+  expect(assaultShareLines(a, 'Berea', L, N, undefined, 'Walls', (x) => x.unit === 4)[2]).toBe('Bomber: Air Defence may stop it');
   // One attack alone needs no breakdown: the card above is its share.
   expect(assaultShareLines({ ...a, shares: a.shares.slice(0, 1) }, 'Berea', L, N)).toEqual([]);
   expect(assaultShareLines({ ...a, shares: [{ ...a.shares[0], walls: 5, defenders: 12 }, a.shares[1]] }, 'Berea', L, N)[1]).toBe('Tank: −5 Walls, −25 city health, −12 health to the defenders');
@@ -591,17 +613,22 @@ describe('reinforcement note', () => {
 describe('wallsLine', () => {
   const f = (walls: { tier: number; covered: number; percent: number }) => ({ walls }) as unknown as BattleForecast;
   it('shows both numbers when Siege would help, and names the missing tech when it only half helps', () => {
-    expect(wallsLine(f({ tier: 1, covered: 0, percent: 50 }), 'Athens', 'Spearman', 1, 18)).toEqual({ text: 'Walls I take this hit at half damage: 18 damage, or 36 with Siege.', tone: 'plain' });
-    expect(wallsLine(f({ tier: 1, covered: 0, percent: 50 }), 'Athens', 'Spearman', 0, 18)!.text).toBe('Walls I take this hit at half damage.');
-    expect(wallsLine(f({ tier: 2, covered: 1, percent: 75 }), 'Athens', 'Spearman', 1, 27)).toEqual({ text: "Walls II: Siege does full damage only up to level I, so 75% damage to Athens's Walls. Machinery reaches level II.", tone: 'plain' });
+    expect(wallsLine(f({ tier: 1, covered: 0, percent: 50 }), 'Athens', 'Spearman', 1, 18)).toEqual({ text: 'Level I Walls halve this hit: 18 damage, or 36 with Siege.', tone: 'plain' });
+    expect(wallsLine(f({ tier: 1, covered: 0, percent: 50 }), 'Athens', 'Spearman', 0, 18)!.text).toBe('Level I Walls halve this hit.');
+    // An air strike has no Siege, and Walls don't halve it (#2539).
+    expect(wallsLine(f({ tier: 1, covered: 0, percent: 100 }), 'Athens', 'Bomber', 1, 18)).toEqual({ text: "Athens's Walls don't halve air strikes.", tone: 'plain' });
+    expect(wallsLine(f({ tier: 2, covered: 1, percent: 75 }), 'Athens', 'Spearman', 1, 27)).toEqual({ text: "Level II Walls: Siege does full damage only up to level I, so 75% damage to them. Machinery reaches level II.", tone: 'plain' });
+    // Once the hit breaks them the tech hint goes: two sentences, not three (#2539).
+    expect(wallsLine({ walls: { tier: 2, covered: 1, percent: 75, max_hp: 150, break_chance: 100 } } as unknown as BattleForecast, 'Athens', 'Spearman', 1, 27)!.text)
+      .toBe("Level II Walls: Siege does full damage only up to level I, so 75% damage to them. This hit breaks them.");
     expect(wallsLine(f({ tier: 1, covered: 1, percent: 100 }), 'Athens', 'Spearman', 1, 36)!.tone).toBe('good');
     // Covered, the line says what is ignored; the red City fire row says the city still fires. Never "no Walls penalty" beside a red "Walls: ... fires first".
-    expect(wallsLine(f({ tier: 1, covered: 1, percent: 100 }), 'Athens', 'Spearman', 1, 36)!.text).toBe("Walls I: Siege does full damage to Athens's Walls.");
-    expect(wallsLine(f({ tier: 3, covered: 3, percent: 100 }), 'Athens', 'Spearman', 3, 36)!.text).toBe("Walls III: Siege does full damage to Athens's Walls.");
+    expect(wallsLine(f({ tier: 1, covered: 1, percent: 100 }), 'Athens', 'Spearman', 1, 36)!.text).toBe("Level I Walls: Siege does full damage to them.");
+    expect(wallsLine(f({ tier: 3, covered: 3, percent: 100 }), 'Athens', 'Spearman', 3, 36)!.text).toBe("Level III Walls: Siege does full damage to them.");
   });
   it('an Industrial unit says its Siege is built in, in core\'s words (designer, 2026-10-28)', () => {
     const builtIn = { walls: { tier: 1, covered: 4, percent: 100, built_in: true } } as unknown as BattleForecast;
-    expect(wallsLine(builtIn, 'Athens', 'Rifleman', 0, 36)).toEqual({ text: "Walls I: built-in Siege does full damage to Athens's Walls.", tone: 'good' });
+    expect(wallsLine(builtIn, 'Athens', 'Rifleman', 0, 36)).toEqual({ text: "Level I Walls: built-in Siege does full damage to them.", tone: 'good' });
     expect(BUILT_IN_SIEGE_NOTE).toBe('does full damage to Walls up to level IV in the Industrial era, one more level in each later era');
   });
 });
@@ -626,7 +653,7 @@ describe('built-in Siege mirrors core data::siege_cover (designer, 2026-10-28)',
 
 describe('occupation lock experiment', () => {
   it('warns before a unit enters a captured city and says what holds a locked unit', () => {
-    const rival = view.players.find((p) => p.team !== view.team)!;
+    const rival = view.players.find((p) => p.faction === 'Mongols')!;
     const mover = view.units.find((u) => u.owner === view.me && u.military)!;
     const away = { ...mover, pos: { q: city.pos.q + 3, r: city.pos.r } };
     expect(occupationLockWarning(view, away, city)).toBeNull();
@@ -637,22 +664,26 @@ describe('occupation lock experiment', () => {
     expect(occupationLockWarning(view, { ...away, pos: city.pos }, city)).toBeNull();
     const held = { ...mover, pos: city.pos, occupation_lock: rival.id };
     const heldName = itemName({ kind: 'Unit', unit: held.kind }, view.players.find((p) => p.id === held.owner)?.faction);
-    expect(occupationRefusal(view, held)).toBe(`${heldName} is holding ${city.name} down and cannot leave until Peace with ${ownerName(view, rival.id)}`);
-    expect(occupationRangedRefusal(view, held)).toBe(`${heldName} is holding ${city.name} down: no shooting until Peace with ${ownerName(view, rival.id)}`);
-    expect(occupationSelectionNotice(view, held)).toBe(`${heldName} is holding ${city.name} down: no orders until Peace with ${ownerName(view, rival.id)}.`);
-    expect(occupationLead(view, held)).toBe(`Garrisoning ${city.name}: holding the city down until Peace with ${ownerName(view, rival.id)}.`);
-    expect(occupationNote(view, held)).toContain(`${city.name}'s people will not accept your rule while ${ownerName(view, rival.id)} still fights. This unit cannot leave, shoot, or disband.`);
-    expect(occupationTileLine(view, held)).toBe(`Garrison of ${city.name} · held here until Peace with ${ownerName(view, rival.id)}`);
+    expect(occupationRefusal(view, held)).toBe(`${heldName} is holding ${city.name} down and cannot leave until Peace with the Mongols`);
+    expect(occupationRangedRefusal(view, held)).toBe(`${heldName} is holding ${city.name} down: no shooting until Peace with the Mongols`);
+    expect(occupationSelectionNotice(view, held)).toBe(`${heldName} is holding ${city.name} down: no orders until Peace with the Mongols.`);
+    expect(occupationLead(view, held)).toBe(`Garrisoning ${city.name}: holding the city down until Peace with the Mongols.`);
+    expect(occupationNote(view, held)).toContain(`${city.name}'s people will not accept your rule while the Mongols still fight. This unit cannot leave, shoot, or disband.`);
+    const known = { ...view, diplomacy: { ...view.diplomacy, met: [rival.team] } };
+    expect(occupationTileLine(known, held)).toBe(`Garrison of ${city.name} · held here until Peace with the Mongols`);
     // A rival's unit held against you (#2104): the tile card names you in lower case.
     const theirs = { ...held, owner: rival.id, occupation_lock: view.me };
     expect(occupationTileLine(view, theirs)).toBe(`Garrison of ${city.name} · held here until Peace with you`);
+    // Taken from an empire you haven't met (#2805): the tile card doesn't name it.
+    const strangers = { ...view, diplomacy: { ...view.diplomacy, met: [], relations: [] } };
+    expect(occupationTileLine(strangers, held)).toBe(`Garrison of ${city.name} · held here until Peace with an unknown empire`);
     expect(occupationRefusal(view, { ...held, occupation_lock: null })).toBeNull();
     expect(occupationRangedRefusal(view, { ...held, occupation_lock: null })).toBeNull();
     expect(occupationSelectionNotice(view, { ...held, occupation_lock: null })).toBeNull();
   });
 
   it('a frozen city is never offered as a decision and says it is occupied', () => {
-    const rival = view.players.find((p) => p.team !== view.team)!;
+    const rival = view.players.find((p) => p.faction === 'Mongols')!;
     city.detail!.producing = null;
     city.detail!.production_queue = [];
     expect(idleCitiesNeedingProduction(view, []).map((c) => c.id)).toContain(city.id);
@@ -660,7 +691,7 @@ describe('occupation lock experiment', () => {
     city.occupation_lock = rival.id;
     expect(idleCitiesNeedingProduction(view, []).map((c) => c.id)).not.toContain(city.id);
     expect(cityProductionWarning(city, [], undefined, view)).toBeNull();
-    expect(cityOccupiedLine(view, city)).toBe(`Occupied: ${city.name} builds and buys nothing until Peace with ${ownerName(view, rival.id)}`);
+    expect(cityOccupiedLine(view, city)).toBe(`Occupied: ${city.name} builds and buys nothing until Peace with the Mongols`);
     expect(cityOccupiedLine(view, { ...city, owner: rival.id })).toBeNull();
   });
 
@@ -694,7 +725,16 @@ describe('occupation lock experiment', () => {
     const taken = { attacks: 1, city_hp: 0, city_hp_after: 0, capture_chance: 100, can_capture: true };
     const cities = rival.cities;
     rival.cities = 1;
-    expect(forecastModel(f, false, view, attacker, target, [], taken).rebelWarning).toBe(`Taking Lastholt eliminates ${ownerName(view, rival.id)}. Their army turns barbarian and raids the cities taken from them.`);
+    const known = { ...view, diplomacy: { ...view.diplomacy, met: [rival.team] } };
+    expect(forecastModel(f, false, known, attacker, target, [], taken).rebelWarning).toBe(`Taking Lastholt eliminates ${ownerName(view, rival.id)}. Their army turns barbarian and raids the cities taken from them.`);
+    // An empire not met yet stays unnamed (#2805).
+    const strangers = { ...view, diplomacy: { ...view.diplomacy, met: [], relations: [] } };
+    expect(forecastModel(f, false, strangers, attacker, target, [], taken).rebelWarning).toMatch(/^Taking Lastholt eliminates an unknown empire\. /);
+    // Mid-sentence, a people takes "the" (#2883).
+    const people = rival.faction;
+    rival.faction = 'Inca';
+    expect(forecastModel(f, false, known, attacker, target, [], taken).rebelWarning).toMatch(/^Taking Lastholt eliminates the Inca\. /);
+    rival.faction = people;
     // Elimination lifts the occupation lock, so its warning would be false here.
     enemy.occupation_lock = rival.id as never;
     expect(forecastModel(f, false, view, attacker, target, [], taken).lockWarning).toBeNull();
@@ -710,9 +750,17 @@ describe('the carried hit at a city', () => {
     const a = { attacks: 1, city_hp: 12, city_hp_after: 0, capture_chance: 0, can_capture: true,
       garrison: { unit: 7, owner: 1, kind: 'Spearman' as const, hp: 100, hp_after: 69, destroyed_chance: 0, carried: 31 } };
     const rows = assaultSummary(a, 'Lugano', 'Spearman').rows;
-    expect(rows[0]).toMatchObject({ label: 'Lugano', hp: 12, after: 0, note: 'carries −31 to the garrison' });
-    expect(rows[1].note).toBeUndefined();
-    expect(assaultSummary({ ...a, garrison: { ...a.garrison, carried: 0 } }, 'Lugano', 'Spearman').rows[0].note).toBeUndefined();
+    expect(rows[0]).toEqual({ key: 'city', label: 'Lugano', hp: 12, after: 0 });
+    expect(rows[1].note).toBe('−31 health, from the hit that emptied the city');
+    // Later hits took the rest: the whole loss comes first, never the part alone.
+    expect(assaultSummary({ ...a, garrison: { ...a.garrison, carried: 4 } }, 'Lugano', 'Spearman').rows[1].note).toBe('−31 health, 4 of it from the hit that emptied the city');
+    expect(assaultSummary({ ...a, garrison: { ...a.garrison, hp: 31, hp_after: 0, destroyed_chance: 100 } }, 'Lugano', 'Spearman').rows[1].note).toBe('−31 health, from the hit that emptied the city; destroyed');
+    expect(assaultSummary({ ...a, garrison: { ...a.garrison, carried: 0 } }, 'Lugano', 'Spearman').rows[1].note).toBeUndefined();
+  });
+  it('leaves out the city when the column above already has its health (#2539)', () => {
+    const a = { attacks: 1, city_hp: 12, city_hp_after: 0, capture_chance: 0, can_capture: true,
+      garrison: { unit: 7, owner: 1, kind: 'Spearman' as const, hp: 100, hp_after: 69, destroyed_chance: 0, carried: 31 } };
+    expect(assaultSummary(a, 'Lugano', 'Spearman', false, false, true).rows.map((r) => r.key)).toEqual(['garrison']);
   });
 });
 
@@ -736,7 +784,7 @@ it('at a city, the shared counterattack comes from the pooled assault, after the
   expect(m.fire).not.toBeNull();
   expect(m.taken).toBe(m.fire!.fire + 17);
   expect(m.hpAfter).toBe(100 - m.fire!.fire - 17);
-  expect(m.counterText).toBe(`1 other unit also attacks, so you share the counterattack. You lose 17 health, not ${m.fire!.attack}.`);
+  expect(m.counterText).toBe(`1 other unit also attacks, so you share the counterattack: 17 health, not ${m.fire!.attack}.`);
   expect(m.loss).toBe(0);
   expect(m.risk).toBeNull();
   // A share that, with the shot, uses up its health: a certain loss, said once.
@@ -750,7 +798,7 @@ it('at a city, the shared counterattack comes from the pooled assault, after the
   expect(pending.taken).toBe(m.fire!.fire + m.fire!.attack);
   // A pooled share no smaller than the lone one (the garrison and supporters reply too): no "not N" comparison.
   const more = forecastModel(f, false, view, attacker, target, orders, { ...assault, reply: m.fire!.attack + 5 }, partners);
-  expect(more.counterText).toBe(`1 other unit also attacks, so you share the counterattack. You lose ${m.fire!.attack + 5} health to it.`);
+  expect(more.counterText).toBe(`1 other unit also attacks, so you share the counterattack: ${m.fire!.attack + 5} health.`);
   // None of the counterattack reaches this unit: no line, never "you lose 0 health" against a city-fire loss (#2114 review).
   const none = forecastModel(f, false, view, attacker, target, orders, { ...assault, reply: 0 }, partners);
   expect(none.counterText).toBeNull();

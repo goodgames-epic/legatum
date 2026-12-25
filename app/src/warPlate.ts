@@ -8,10 +8,12 @@ import { cityTileDefender, outriderBlocks } from './combat';
 import { itemName } from './data';
 import { queuedWarTeams, relationWith, warDeclaration, withQueuedWars } from './diplomacy';
 import { warLines } from './diplomacyTerms';
-import { empireTitle, headNameIfMet } from './empires';
+import { empireMembers, empireTitle, headNameIfMet, titleIfMet, unmetTeam } from './empires';
 import { forecastModel, forecastStrip } from './forecastModel';
 import { distance, hexEq } from './hex';
-import { allianceCost, allyWarLabel, pactLaunchLine, pactLaunchTeams, pledgesWithWar } from './rivalWin';
+import { pluralPeople } from './plural';
+import { allianceCost, allyWarLabel, pactLaunchLine, pactLaunchTeams, pledgesWithWar, waiverNote } from './rivalWin';
+import { withThe } from './resources';
 import type { useGame } from './store';
 import { allianceTerms } from './treaties';
 import type { DiplomaticAction, Order, PlayerView, TeamId } from './types';
@@ -22,15 +24,18 @@ export function warFacts(view: PlayerView, team: TeamId): string[] {
   const owns = (id: number, t: number) => view.players.find((p) => p.id === id)?.team === t;
   const held = view.cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, view.team) && owns(c.founder, team));
   const lost = view.cities.filter((c) => c.visible && c.founder !== undefined && owns(c.owner, team) && owns(c.founder, view.team));
+  const unmet = unmetTeam(view, team);
+  const them = unmet ? 'An unknown empire' : empireTitle(view, team);
+  const plural = !unmet && (empireMembers(view, team).length > 1 || pluralPeople(them));
   return [
     ...(relation?.state === 'War' ? [`At War since turn ${relation.effective_turn}`] : []),
     ...held.map((c) => `You hold ${c.name}, once theirs`),
-    ...lost.map((c) => `${empireTitle(view, team)} holds ${c.name}, once yours`),
+    ...lost.map((c) => `${them} ${plural ? 'hold' : 'holds'} ${c.name}, once yours`),
   ];
 }
 
 /** Each side's army points, you first. */
-export function armyRows(view: PlayerView, team: TeamId, extras: TeamId[] = []): { name: string; points: number; you: boolean }[] | null {
+export function armyRows(view: PlayerView, team: TeamId, extras: TeamId[] = []): { team: TeamId; name: string; points: number; you: boolean }[] | null {
   const army = (t: TeamId) => {
     const members = view.players.filter((p) => p.team === t && p.alive);
     return members.length && members.every((p) => p.army !== undefined)
@@ -41,17 +46,22 @@ export function armyRows(view: PlayerView, team: TeamId, extras: TeamId[] = []):
   if (ours === null || theirs === null) return null;
   const more = [...new Set(extras)].filter((t) => t !== view.team && t !== team).flatMap((t) => {
     const points = army(t);
-    return points !== null && view.standings.some((s) => s.team === t) ? [{ name: empireTitle(view, t), points, you: false }] : [];
+    return points !== null && view.standings.some((s) => s.team === t) ? [{ team: t, name: titleIfMet(view, t), points, you: false }] : [];
   });
-  return [{ name: 'You', points: ours, you: true }, { name: empireTitle(view, team), points: theirs, you: false }, ...more];
+  return [{ team: view.team, name: 'You', points: ours, you: true }, { team, name: titleIfMet(view, team), points: theirs, you: false }, ...more];
 }
 
-/** "You also offer the Indians an Alliance: 60 Gold now and 1 Gold a turn." One line per ally offered with the declaration. */
-export function allianceOfferLines(view: PlayerView, allies: TeamId[]): { text: string; cost: string }[] {
-  return allies.flatMap((t) => {
-    const a = view.diplomacy.actions.find((x) => x.order.type === 'ProposeTreaty' && x.order.kind === 'Alliance' && x.order.to === t && !x.blocked_reason);
-    return a ? [{ text: `You also offer ${headNameIfMet(view, t)} an Alliance`, cost: allianceCost(a) }] : [];
+/**
+ * "You also offer the Indians an Alliance: 60 Gold now and 1 Gold a turn." One line per ally offered with the declaration.
+ * When one War waives the upkeep of every offer, `waiver` says so once, with the later price, and the lines leave the upkeep out.
+ */
+export function allianceOfferLines(view: PlayerView, allies: TeamId[]): { offers: { text: string; cost: string }[]; waiver: string | null } {
+  const found = allies.flatMap((t) => {
+    const action = view.diplomacy.actions.find((x) => x.order.type === 'ProposeTreaty' && x.order.kind === 'Alliance' && x.order.to === t && !x.blocked_reason);
+    return action ? [{ team: t, action }] : [];
   });
+  const waiver = waiverNote(view, found);
+  return { waiver, offers: found.map(({ team, action }) => ({ text: `You also offer ${headNameIfMet(view, team)} an Alliance`, cost: allianceCost(action, view, !waiver) })) };
 }
 
 /** The declaration the plate confirms: on an ally, the explicit betrayal. */
@@ -66,6 +76,8 @@ export interface WarPlateTerms {
   /** The coalition this declaration launches. */
   launch: string | null;
   offers: { text: string; cost: string }[];
+  /** Why none of those Alliances costs upkeep now, when one reason covers them all. */
+  offersWaiver: string | null;
   /** Joining the coalition with it. */
   pledge: string | null;
   /** The teams whose army points the plate compares. */
@@ -76,17 +88,17 @@ export function warPlateTerms(view: PlayerView, team: TeamId, { attackText, alli
   const action = warAction(view, team);
   const ok = !!action && !action.blocked_reason;
   const lines = ok ? [
-    attackText ?? (action.effective_turn === view.turn ? 'War starts now: attacks you order this turn happen this turn.' : `War begins turn ${action.effective_turn}.`),
+    attackText ?? (action.effective_turn === view.turn ? 'War starts now: attacks you order this turn happen this turn.' : `War starts turn ${action.effective_turn}.`),
     ...warLines(action, view).map((line) => line.text),
     ...(action.cost > 0 ? [`Breaking the Alliance costs ${action.cost} Gold.`] : []),
     ...(action.cost === 0 ? [allies.length ? 'The war costs no Gold.' : 'Costs no Gold.'] : []),
-    ...(action.betrayal ? [`Betrayal: ${empireTitle(view, team)} will refuse an Alliance for ${allianceTerms(view.cities.filter((c) => c.owner === view.me).length).betrayalTurns} turns.`] : []),
+    ...(action.betrayal ? [`Betrayal: ${withThe(empireTitle(view, team))} will refuse an Alliance for ${allianceTerms(view.cities.filter((c) => c.owner === view.me).length).betrayalTurns} turns.`] : []),
     ...(relationWith(view, team)?.state === 'Alliance' ? ['The Alliance ends: no more shared sight or open borders.'] : []),
   ] : [];
+  const { offers, waiver } = ok ? allianceOfferLines(view, allies) : { offers: [], waiver: null };
   return {
-    action, lines,
+    action, lines, offers, offersWaiver: waiver,
     launch: ok ? pactLaunchLine(view, team) : null,
-    offers: ok ? allianceOfferLines(view, allies) : [],
     pledge: ok && pledgesWithWar(view, team, allies, [...orders]) ? `You also join the coalition against ${headNameIfMet(view, team)}. It is free.` : null,
     armyTeams: [...(action?.new_wars ?? []).flatMap((w) => [w.team, w.enemy]), ...(action?.calls ?? []).flatMap((w) => [w.team, w.enemy]), ...pactLaunchTeams(view, team)],
   };
@@ -95,7 +107,7 @@ export function warPlateTerms(view: PlayerView, team: TeamId, { attackText, alli
 type WarPrompt = NonNullable<ReturnType<typeof useGame.getState>['warPrompt']>;
 
 /**
- * What the attack does if War begins now, as the forecast strip would say it once at War: "Scout destroyed, you lose
+ * What the attack does if War starts now, as the forecast strip would say it once at War: "Scout destroyed, you lose
  * 12 health" (a target at Peace still gets its forecast, pillar 5). The forecast counts this declaration and the wars
  * already queued (#2099). Null when War starts later, or there is nothing to forecast.
  */
@@ -108,12 +120,15 @@ export function warAttackOutcome(client: Pick<GameClient, 'forecast'>, prompt: W
   const base = plane ? view.cities.find((c) => c.id === plane.city) : undefined;
   const unit = plane && base ? aircraftAsUnit(plane, base) : view.units.find((u) => u.id === prompt.unit);
   if (!unit) return null;
-  const wars = [...new Set([...queuedWarTeams(view, orders), prompt.team])];
+  const queued = queuedWarTeams(view, orders);
+  const wars = [...new Set([...queued, prompt.team])];
   const ranged = !!prompt.ranged || !!plane;
   let f;
   try { f = client.forecast(view.me, unit.id, target, ranged ? 'Ranged' : 'Melee', undefined, wars); } catch { return null; }
   if (!f || f.bombard) return null;
-  const warView = withQueuedWars(view, wars);
+  // The forecast needs this War, and a War names an empire. You have not declared it yet, so a stranger stays one (#2805).
+  const known = withQueuedWars(view, queued), projected = withQueuedWars(view, wars);
+  const warView = projected.diplomacy ? { ...projected, diplomacy: { ...projected.diplomacy, strangers: wars.filter((t) => unmetTeam(known, t)) } } : projected;
   const m = forecastModel(f, ranged, warView, unit, target, [...orders]);
   const s = forecastStrip(f, m, { ranged, air: !!plane });
   if (!s.you || !s.them) return null;
@@ -138,7 +153,7 @@ export function warPromptTerms(prompt: WarPrompt, outcome?: string | null): { at
   const city = prompt.target ? view.cities.find((c) => hexEq(c.pos, prompt.target!)) : undefined;
   const targetUnit = prompt.target && !(city && cityTileDefender(city.hp, true) === 'City')
     ? view.units.find((u) => hexEq(u.pos, prompt.target!) && u.owner !== view.me && (!prompt.ranged || u.military)) : undefined;
-  const targetName = targetUnit ? itemName({ kind: 'Unit', unit: targetUnit.kind }, faction(targetUnit.owner)) : city?.name ?? 'target';
+  const targetName = targetUnit ? itemName({ kind: 'Unit', unit: targetUnit.kind }, unmetTeam(view, prompt.team) ? undefined : faction(targetUnit.owner)) : city?.name ?? 'target';
   const pursuit = unit && targetUnit && !prompt.ranged
     ? outriderBlocks(unit.kind, targetUnit.kind, distance(unit.pos, targetUnit.pos))
       ? ` If the ${targetName} moves, it gets away.` : ` If the ${targetName} moves, your ${unitName} pursues it.`
@@ -147,8 +162,8 @@ export function warPromptTerms(prompt: WarPrompt, outcome?: string | null): { at
   const now = 'action' in war && war.action.effective_turn === view.turn;
   const attackText = prompt.target && (unit || plane)
     ? now ? `War starts now. Your ${unitName} ${plane ? 'strikes' : prompt.ranged ? 'fires on' : 'attacks'} their ${targetName}${outcome ? `: ${outcome}.` : ' this turn.'}${pursuit}`
-      : prompt.ranged ? `War begins next turn. Order your ${unitName} to ${plane ? 'strike' : 'fire'} then.`
-        : `War begins next turn; your ${unitName} attacks then.${pursuit}`
+      : prompt.ranged ? `War starts next turn. Order your ${unitName} to ${plane ? 'strike' : 'fire'} then.`
+        : `War starts next turn; your ${unitName} attacks then.${pursuit}`
     : undefined;
   const plain = prompt.target && (unit || plane) && (!prompt.ranged || now)
     ? plane ? 'Declare War and strike' : 'Declare War and attack' : 'Declare War';

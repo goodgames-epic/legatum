@@ -1,9 +1,13 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { calendarLabel } from '../data';
-import { deleteCloudSave, refreshCloudSaves, signOut } from '../platform/accounts';
-import { cloudPeoplesLabel, syncStatusLabel, useAccountFlow } from '../platform/accountFlow';
+import { refreshCloudSaves } from '../platform/accounts';
+import { accountStatusBad, accountStatusLabel, cloudPeoplesLabel, savesListLine, useAccountFlow, useFocusAfterWait } from '../platform/accountFlow';
+import { useTwoTap } from '../mobile/kit/useTwoTap';
 import { PRIVACY_URL } from '../platform/gameUpload';
 import type { SaveFile } from '../store';
+import { Icon } from './index';
+import { useCoarsePointer } from './useCoarsePointer';
 import './EndTurnConfirmation.css';
 import './AccountDialog.css';
 
@@ -15,10 +19,11 @@ export function AccountDialog({
   onHostSave?: (save: SaveFile) => void;
 }) {
   const flow = useAccountFlow({ onClose, onHostSave });
-  const { session, syncState, cloudSaves, loadingSaves, step, email, setEmail, code, setCode, devCode, busy, resumingId, importable, importing, error } = flow;
+  const { session, cloudSaves, loadingSaves, step, email, setEmail, code, setCode, devCode, busy, resumingId, importable, importing, error } = flow;
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     const el = dialog.current;
@@ -27,66 +32,71 @@ export function AccountDialog({
     return () => el.close();
   }, []);
 
+  const back = () => { if (!busy && !resumingId) onClose(); };
   const sendCode = async (e: React.FormEvent) => { e.preventDefault(); await flow.sendCode(); };
   const submitCode = async (e: React.FormEvent) => { e.preventDefault(); await flow.submitCode(); };
   const resumeCloudSave = flow.resume;
   const handleImportLocal = flow.importLocal;
-  const handleDeleteAccount = async () => { if (await flow.removeAccount()) setConfirmDelete(false); };
+  // However the session ends, the next sign-in never opens on this question.
+  useEffect(() => { if (!session) setConfirmDelete(false); }, [session]);
 
-  const statusLabel = syncStatusLabel(syncState);
+  // A synced game's × asks for a second click, as on the phone: one click never deletes a save.
+  const remove = useTwoTap<string>();
+  // A removed game takes its × away with it: the keyboard's focus then goes to Refresh, the nearest button that stays.
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const removing = useRef(false);
+  useEffect(() => {
+    if (!removing.current) return;
+    removing.current = false;
+    if (!dialog.current?.querySelector(':focus')) refreshButton.current?.focus();
+  }, [cloudSaves]);
+  // Back to the field after a refusal, to type again; to Refresh once you are signed in.
+  const field = useRef<HTMLInputElement>(null);
+  useFocusAfterWait(busy, session ? refreshButton : field);
+  // A synced game that did not open: back to its own Continue, to try again.
+  const continued = useRef<HTMLButtonElement | null>(null);
+  useFocusAfterWait(resumingId !== null, continued);
+  // A tablet gets this window too, and is told to tap.
+  const press = useCoarsePointer() ? 'Tap' : 'Click';
+  const listLine = savesListLine(flow, !!importable, press);
+  const statusLabel = accountStatusLabel(flow, !!importable);
 
   return (
     <dialog
       ref={dialog}
       className="modal end-turn-confirmation account-dialog"
       data-testid="account-dialog"
+      data-game-overlay=""
       aria-labelledby={titleId}
       onCancel={(e) => {
         e.preventDefault();
-        if (!busy && !resumingId) onClose();
+        back();
       }}
+      // A second Escape closes the window without asking (Chrome): show it again, without its entrance, so it is never gone while the app thinks it is open.
+      onClose={(e) => { if (!e.currentTarget.open) { e.currentTarget.style.animation = 'none'; e.currentTarget.showModal(); back(); } }}
     >
       {!session ? (
         <>
           <h2 id={titleId}>Sign in</h2>
           {step === 'email' ? (
             <form onSubmit={(e) => void sendCode(e)}>
-              <p>Continue your games on another device. We&apos;ll email you a 6-digit code — no password needed.</p>
+              <p>Continue your games on another device. We&apos;ll email you a 6-digit code, so you don&apos;t need a password.</p>
               <div className="account-field">
                 <label htmlFor="account-email-input">Email address</label>
                 <input
+                  ref={field}
                   id="account-email-input"
                   type="email"
                   autoComplete="email"
                   placeholder="you@example.com"
                   value={email}
-                  disabled={busy}
+                  // Not `disabled`, which would drop the focus: after a refusal you type again.
+                  readOnly={busy}
                   onChange={(e) => setEmail(e.target.value)}
                   autoFocus
                 />
               </div>
-              {importable && (
-            <div className="account-save-row" data-testid="import-local-save" style={{ marginBottom: 10 }}>
-              <div className="account-save-info">
-                <span className="account-save-title">
-                  Local game on this device · Turn {importable.turn}
-                </span>
-                <span className="account-save-sub">
-                  {importable.faction || importable.label} · not synced to any account yet
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                disabled={importing || busy}
-                onClick={() => void handleImportLocal()}
-              >
-                {importing ? 'Syncing…' : 'Sync game'}
-              </button>
-            </div>
-          )}
-
-          {error && <p className="account-error" role="alert">{error}</p>}
+              {error && <p className="account-error" role="alert">{error}</p>}
               <div className="end-turn-actions">
                 <button type="submit" className="btn primary" disabled={busy}>
                   {busy ? 'Sending…' : 'Send code'}
@@ -96,7 +106,7 @@ export function AccountDialog({
                 </button>
               </div>
               <p className="account-save-sub" style={{ marginTop: 10 }}>
-                Your email is only used for sign-in and synced saves.{' '}
+                Your email is only used for sign-in and synced games.{' '}
                 <a href={PRIVACY_URL} target="_blank" rel="noreferrer">Privacy</a>
               </p>
             </form>
@@ -111,6 +121,7 @@ export function AccountDialog({
               <div className="account-field">
                 <label htmlFor="account-code-input">6-digit code</label>
                 <input
+                  ref={field}
                   id="account-code-input"
                   className="account-code-input"
                   type="text"
@@ -119,33 +130,12 @@ export function AccountDialog({
                   maxLength={7}
                   placeholder="000000"
                   value={code}
-                  disabled={busy}
+                  readOnly={busy}
                   onChange={(e) => setCode(e.target.value)}
                   autoFocus
                 />
               </div>
-              {importable && (
-            <div className="account-save-row" data-testid="import-local-save" style={{ marginBottom: 10 }}>
-              <div className="account-save-info">
-                <span className="account-save-title">
-                  Local game on this device · Turn {importable.turn}
-                </span>
-                <span className="account-save-sub">
-                  {importable.faction || importable.label} · not synced to any account yet
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn"
-                disabled={importing || busy}
-                onClick={() => void handleImportLocal()}
-              >
-                {importing ? 'Syncing…' : 'Sync game'}
-              </button>
-            </div>
-          )}
-
-          {error && <p className="account-error" role="alert">{error}</p>}
+              {error && <p className="account-error" role="alert">{error}</p>}
               <div className="end-turn-actions">
                 <button type="submit" className="btn primary" disabled={busy}>
                   {busy ? 'Signing in…' : 'Sign in'}
@@ -167,7 +157,7 @@ export function AccountDialog({
           <h2 id={titleId}>Account</h2>
           <div className="account-header-meta">
             <span className="account-email">{session.account.email}</span>
-            <span className={`account-status${syncState === 'offline' ? ' offline' : ''}`}>
+            <span role="status" className={`account-status${accountStatusBad(flow) ? ' offline' : ''}`}>
               {statusLabel}
             </span>
           </div>
@@ -175,55 +165,53 @@ export function AccountDialog({
           <div className="account-section-head">
             <h3>Synced games</h3>
             <button
+              ref={refreshButton}
               type="button"
-              className="btn quiet"
-              disabled={loadingSaves}
-              onClick={() => void refreshCloudSaves()}
+              className="btn"
+              // Not `disabled`, which would drop the keyboard's focus.
+              aria-disabled={loadingSaves}
+              onClick={() => { if (!loadingSaves) void refreshCloudSaves(); }}
             >
               {loadingSaves ? 'Refreshing…' : 'Refresh'}
             </button>
           </div>
 
-          {loadingSaves && cloudSaves.length === 0 ? (
-            <p className="account-save-sub">Looking for synced games…</p>
-          ) : cloudSaves.length === 0 ? (
-            <p className="account-save-sub">
-              No synced games yet. Your active games sync automatically after each turn.
-            </p>
-          ) : (
+          {listLine && <p className="account-save-sub account-empty">{listLine}</p>}
+          {cloudSaves.length > 0 && (
             <div className="account-saves-list" data-testid="cloud-saves-list">
-              {cloudSaves.map((s) => (
-                <div key={s.campaignId} className="account-save-row">
+              {cloudSaves.map((s) => {
+                const armed = remove.armed === s.campaignId;
+                return <div key={s.campaignId} className={`account-save-row${armed ? ' armed' : ''}`}>
                   <div className="account-save-info">
                     <span className="account-save-title">
                       {cloudPeoplesLabel(s)} · Turn {s.turn}
                     </span>
                     <span className="account-save-sub">
-                      {calendarLabel(s.turn)} ·{' '}
-                      {new Date(s.savedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}
+                      {armed ? `${press} × again to remove this synced game`
+                        : `${calendarLabel(s.turn)} · ${new Date(s.savedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })}`}
                     </span>
                   </div>
                   <div className="account-save-actions">
                     <button
                       type="button"
-                      className="btn primary"
+                      className="btn"
                       disabled={resumingId !== null || busy}
-                      onClick={() => void resumeCloudSave(s)}
+                      onClick={(e) => { continued.current = e.currentTarget; remove.disarm(); void resumeCloudSave(s); }}
                     >
                       {resumingId === s.campaignId ? 'Loading…' : 'Continue'}
                     </button>
                     <button
                       type="button"
-                      className="btn quiet"
-                      aria-label={`Remove ${cloudPeoplesLabel(s)}`}
+                      className="btn quiet account-save-remove"
+                      aria-label={armed ? `${press} again to remove ${cloudPeoplesLabel(s)}` : `Remove ${cloudPeoplesLabel(s)}`}
                       disabled={resumingId !== null || busy}
-                      onClick={() => void deleteCloudSave(s.campaignId)}
+                      onClick={() => { if (remove.tap(s.campaignId)) { removing.current = true; void flow.removeSave(s.campaignId); } }}
                     >
-                      ×
+                      <Icon name="ui-cross" size={14} />
                     </button>
                   </div>
-                </div>
-              ))}
+                </div>;
+              })}
             </div>
           )}
 
@@ -231,10 +219,10 @@ export function AccountDialog({
             <div className="account-save-row" data-testid="import-local-save" style={{ marginBottom: 10 }}>
               <div className="account-save-info">
                 <span className="account-save-title">
-                  Local game on this device · Turn {importable.turn}
+                  Turn {importable.turn} on this device
                 </span>
                 <span className="account-save-sub">
-                  {importable.faction || importable.label} · not synced to any account yet
+                  {cloudPeoplesLabel(importable)} · not synced
                 </span>
               </div>
               <button
@@ -250,27 +238,32 @@ export function AccountDialog({
 
           {error && <p className="account-error" role="alert">{error}</p>}
 
+          {/* Keyed, or React turns Done into Cancel in place and `autoFocus` never runs. */}
           {confirmDelete ? (
-            <div className="account-danger-box">
+            <div key="confirm" className="account-danger-box">
+              {/* One sentence a line: no word is left alone on the second, and no phrase is split. */}
               <p>
-                Delete your account and all synced cloud saves? Games already saved on this device stay.
+                <span>Delete your account and all your synced games?</span>{' '}
+                <span>Games on this device stay.</span>
               </p>
               <div className="end-turn-actions">
-                <button type="button" className="btn primary" disabled={busy} onClick={() => void handleDeleteAccount()}>
-                  {busy ? 'Deleting…' : 'Delete permanently'}
-                </button>
-                <button type="button" className="btn" disabled={busy} onClick={() => setConfirmDelete(false)}>
+                {/* The safe choice leads and holds the focus; the one that deletes is a red outline, never filled. */}
+                <button type="button" className="btn" autoFocus disabled={busy} onClick={() => { flushSync(() => setConfirmDelete(false)); deleteButton.current?.focus(); }}>
                   Cancel
+                </button>
+                <button type="button" className="btn danger" disabled={busy} onClick={() => void flow.removeAccount()}>
+                  {busy ? 'Deleting…' : 'Delete permanently'}
                 </button>
               </div>
             </div>
           ) : (
             <div className="account-footer-links">
               <button
+                ref={deleteButton}
                 type="button"
                 className="account-delete-trigger"
                 disabled={busy}
-                onClick={() => setConfirmDelete(true)}
+                onClick={() => { remove.disarm(); setConfirmDelete(true); }}
               >
                 Delete account
               </button>
@@ -279,11 +272,11 @@ export function AccountDialog({
                   type="button"
                   className="btn"
                   disabled={busy}
-                  onClick={() => void signOut()}
+                  onClick={flow.signOut}
                 >
                   Sign out
                 </button>
-                <button type="button" className="btn primary" disabled={busy} onClick={onClose}>
+                <button type="button" className="btn primary" disabled={busy || resumingId !== null} onClick={onClose}>
                   Done
                 </button>
               </div>

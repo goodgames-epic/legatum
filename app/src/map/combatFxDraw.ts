@@ -2,6 +2,7 @@
 // The look is the atlas's (legatum-art): engraved arrows and trails, painted smoke and dust, and vellum for a flash.
 // Soft washes, fire and stone are pre-rendered, so a late-game turn with dozens of fights stays cheap.
 // Zoomed out (the far tier) the combat playback keeps only its strongest marks.
+import { HEX_SIZE } from './grid';
 import { ARC, CAPTURE_MS, INTERCEPT_BURSTS, INTERCEPT_LABEL_MS, LOOT_MS, interceptEnd, interceptImpacts, interceptPoses, rnd, type AirPose, type CombatPlan, type Craft, type FxCapture, type FxClash, type FxDeath, type FxIntercept, type FxLoot, type FxShot, type Pt } from './combatFx';
 import { FONTS } from './sprites';
 import { UNIT_NAME } from '../data';
@@ -460,6 +461,11 @@ export function interceptBad(x: FxIntercept): boolean {
   return x.strikerMine && !x.fighterMine;
 }
 
+/** How far above the meeting the Fighter flies while it is on the striker's tail (hexes). */
+function fighterRise(x: FxIntercept): number {
+  return Math.max(0, ...[x.tMeet, x.tOut].map((t) => (x.meet.y - (interceptPoses(x, t).fighter?.y ?? x.meet.y)) / HEX_SIZE));
+}
+
 function drawInterceptLabel(ctx: CanvasRenderingContext2D, x: FxIntercept, t: number, v: FxView) {
   const dt = t - x.tMeet;
   if (dt < 0 || dt > INTERCEPT_LABEL_MS) return;
@@ -471,7 +477,9 @@ function drawInterceptLabel(ctx: CanvasRenderingContext2D, x: FxIntercept, t: nu
   const sub = Math.max(12, Math.round(size * 0.68));
   // Beside the meeting on the side away from the Fighter's city, so the Fighter flying home never passes under it.
   const away = x.meet.x >= x.base.x ? 1 : -1;
-  const cx = c.x + (v.far ? 0 : away * R * 0.9), cy = c.y - (v.far ? R * 1.1 : R * AIR_HEIGHT + R * 1.45) - (1 - inA) * 5;
+  // And above them both: a Fighter on the striker's upper flank flies over the meeting.
+  const over = Math.max(1.45, fighterRise(x) + 0.65 + size / R);
+  const cx = c.x + (v.far ? 0 : away * R * 0.9), cy = c.y - (v.far ? R * 1.1 : R * (AIR_HEIGHT + over)) - (1 - inA) * 5;
   const caption = interceptCaption(x);
   ctx.save();
   ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
@@ -479,8 +487,10 @@ function drawInterceptLabel(ctx: CanvasRenderingContext2D, x: FxIntercept, t: nu
   const w1 = ctx.measureText('Intercepted').width;
   ctx.font = `500 ${sub}px ${FONTS.atlas.display}`;
   const w2 = ctx.measureText(caption).width;
-  const tw = Math.max(w1, w2), padX = size * 0.55;
-  const top = cy - size * 0.9, hgt = size * 1.12 + sub * 1.15;
+  // What came of it, once the exchange is over: until then the slip says only that the strike was met, and is no bigger.
+  const told = easeOut(Math.min(1, Math.max(0, (t - x.tOut) / 300)));
+  const tw = w1 + Math.max(0, w2 - w1) * told, padX = size * 0.55;
+  const top = cy - size * 0.9, hgt = size * 1.25 + (sub * 1.15 - size * 0.13) * told;
   ctx.globalAlpha = alpha * 0.92; ctx.fillStyle = VELLUM;
   ctx.fillRect(cx - tw / 2 - padX, top, tw + padX * 2, hgt);
   ctx.globalAlpha = alpha; ctx.strokeStyle = 'rgba(43,36,25,0.55)'; ctx.lineWidth = 0.75;
@@ -488,9 +498,8 @@ function drawInterceptLabel(ctx: CanvasRenderingContext2D, x: FxIntercept, t: nu
   ctx.fillStyle = INK;
   ctx.font = `600 ${size}px ${FONTS.atlas.display}`;
   ctx.fillText('Intercepted', cx, cy);
-  // What came of it, once the exchange is over: until then the plate says only that the strike was met.
-  const told = easeOut(Math.min(1, Math.max(0, (t - x.tOut) / 300)));
-  ctx.globalAlpha = alpha * told;
+  // The words wait until the slip has room for them.
+  ctx.globalAlpha = alpha * Math.max(0, told * 4 - 3);
   ctx.fillStyle = interceptBad(x) ? RED : x.strikerDown || x.fighterDown ? GOOD : INK2;
   ctx.font = `500 ${sub}px ${FONTS.atlas.display}`;
   ctx.fillText(caption, cx, cy + sub * 1.15);

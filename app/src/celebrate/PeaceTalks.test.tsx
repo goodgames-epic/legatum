@@ -85,7 +85,7 @@ it('Offer Peace opens the deal table on Peace: Gold either way, capped, the answ
   render();
   expect(host.querySelector('[data-testid=deal-kind-Peace]')!.getAttribute('aria-pressed')).toBe('true');
   expect(host.textContent?.match(/At War since turn 1/g)).toHaveLength(1);
-  expect(host.querySelector('[data-testid=deal-window]')?.textContent).toMatch(/^Sent when you end the turn; .+ has up to 3 turns to answer\. If they accept, it starts on turn \d+\.$/);
+  expect(host.querySelector('[data-testid=deal-window]')?.textContent).toMatch(/^Sent when you end the turn; .+ has up to 3 turns to answer\. If they accept, it can start on turn \d+\.$/);
   expect(document.activeElement?.textContent).toBe('Propose deal');
   // A new term starts at what you can spare; more than that is refused in place.
   addTo('deal-you-give', '+ Gold');
@@ -190,7 +190,7 @@ it('the live answer and What would it take? follow their price, and stay quiet f
   render();
   const verdict = () => host.querySelector('[data-testid=deal-verdict]');
   expect(suggestDealGold).toHaveBeenLastCalledWith(0, aiPlayer.id, 'Peace', 0);
-  expect(verdict()?.textContent).toBe('Athens wants more. They accept if you pay 40 Gold.');
+  expect(verdict()?.textContent).toBe('The Athenians want more. They accept if you pay 40 Gold.');
   act(() => inTable('What would it take?')!.click());
   expect(host.querySelector<HTMLInputElement>('[data-testid=deal-you-give] input')?.value).toBe('40');
   expect(verdict()?.getAttribute('data-verdict')).toBe('yes');
@@ -206,18 +206,18 @@ it('the live answer and What would it take? follow their price, and stay quiet f
   // A genuine refusal disables the button and uses bounded neutral wording, surfacing a public reason when given.
   price = { acceptable: false, gold: 0, affordable: false };
   act(() => useGame.setState({ views: [{ ...view }] }));
-  expect(verdict()?.textContent).toBe('Athens won’t agree to Peace at any price right now.');
+  expect(verdict()?.textContent).toBe('The Athenians won’t agree to Peace at any price right now.');
   expect(inTable('What would it take?')!.disabled).toBe(true);
 
   price = { acceptable: false, gold: 0, affordable: false, reason: 'You lead the victory race.' };
   act(() => useGame.setState({ views: [{ ...view }] }));
-  expect(verdict()?.textContent).toBe('Athens refuses Peace right now. You lead the victory race.');
+  expect(verdict()?.textContent).toBe('The Athenians won’t agree to Peace at any price right now. You lead the victory race.');
   expect(inTable('What would it take?')!.disabled).toBe(true);
 
   // A human empire answers for itself.
   const humanView = { ...view, players: view.players.map((p) => (p.team === 1 ? { ...p, is_human: true } : p)) };
   act(() => useGame.setState({ views: [humanView] }));
-  expect(verdict()?.textContent).toBe('Athens is a player: they answer for themselves.');
+  expect(verdict()?.textContent).toBe('The Athenians answer for themselves: a player leads them.');
   expect(inTable('What would it take?')!.disabled).toBe(true);
 });
 
@@ -241,9 +241,9 @@ it('the live answer works in an online game by asking the host', async () => {
     const verdict = () => host.querySelector('[data-testid=deal-verdict]');
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(requestDealGold).toHaveBeenLastCalledWith(0, aiPlayer.id, 'Peace', 0);
-    expect(verdict()?.textContent).toBe('Asking Athens…');
+    expect(verdict()?.textContent).toBe('Asking the Athenians…');
     await act(async () => answer({ acceptable: true, gold: 80, affordable: true }));
-    expect(verdict()?.textContent).toBe('Athens wants more. They accept if you pay 80 Gold.');
+    expect(verdict()?.textContent).toBe('The Athenians want more. They accept if you pay 80 Gold.');
 
     // A host that can't price Gold a turn is not asked about it.
     addTo('deal-you-give', '+ Gold a turn');
@@ -276,4 +276,33 @@ it('keeps dark ink on the deal table’s parchment card', async () => {
   // The card is parchment: no text on it is painted in the cream --panel colour.
   expect(rules.filter((r) => /(^|[\s,;{])color:\s*var\(--panel(?:-2)?\)/.test(r.body))).toEqual([]);
   expect(rules.find((r) => r.selector === '.dt-verdict')?.body).toMatch(/\bcolor:\s*var\(--ink\)/);
+});
+
+// #2805: a city in the fog can belong to an empire you haven't met, and War on it needs no contact.
+it('keeps an empire you have not met unnamed on the War plate: no people, leader, quote or music', () => {
+  client.debugState().diplomacy!.proposals = [];
+  const relation = client.debugState().diplomacy!.relations.find((r) => r.a === 0 && r.b === 1)!;
+  Object.assign(relation, { state: 'Peace', war_id: null, guarantee_until: 0, declarers: [] });
+  const met = client.view(0);
+  const show = (view: PlayerView) => act(() => root.render(<WarPlate view={view} team={1} onConfirm={() => {}} onClose={() => {}} />));
+  show(met);
+  expect(host.querySelector('h1')?.textContent).toBe('Declare War on Athens?');
+  expect(host.querySelector('blockquote')).not.toBeNull();
+  expect(useGame.getState().meetingPeople).toBe('Athens');
+  // Mid-sentence, a people takes "the" (#2883).
+  show({ ...met, players: met.players.map((p) => (p.team === 1 ? { ...p, faction: 'Inca' as const } : p)) });
+  expect(host.querySelector('h1')?.textContent).toBe('Declare War on the Inca?');
+  expect(host.querySelector('[data-testid="war-takeover"]')!.getAttribute('aria-label')).toBe('Declare War on the Inca?');
+  act(() => root.render(null));
+
+  show({ ...met, diplomacy: { ...met.diplomacy, met: [] } });
+  const plate = host.querySelector('[data-testid="war-takeover"]')!;
+  expect(host.querySelector('h1')?.textContent).toBe('Declare War on an unknown empire?');
+  expect(plate.getAttribute('aria-label')).toBe('Declare War on an unknown empire?');
+  expect(plate.textContent).toContain('Unknown empire');
+  expect(plate.textContent).toMatch(/Army points: .* for an unknown empire/);
+  expect(plate.outerHTML).not.toMatch(/Athen/i);
+  expect(plate.querySelector('blockquote, .pt-portrait')).toBeNull();
+  expect(useGame.getState().meetingPeople).toBeNull();
+  expect([...plate.querySelectorAll('button')].map((b) => b.textContent)).toContain('Keep the Peace');
 });

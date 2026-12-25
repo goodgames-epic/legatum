@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { CityDetail, CityView, PlayerView, ProductionItem, ProductionOption } from '../types';
 import { useGame } from '../store';
 import { TileCard } from './TileCard';
+import { terrainYields } from '../settlement';
 import { tileIndex } from '../hex';
 import { blockerText } from '../map/settleAdvice';
 
@@ -439,4 +440,55 @@ it('shows the padlock line on a rival unit held in a city it took from you (#210
   expect(text).toContain('Garrison of Yaroslavl · held here until Peace with you');
   view.units = [{ ...view.units[0], occupation_lock: null }];
   expect(await render(view)).not.toContain('held here');
+});
+
+it('names the empire instead of "your" for someone who only watches (#2535)', async () => {
+  const seat = { ...view('Switzerland'), units: [{ id: 1, owner: 0, kind: 'Spearman', pos: { q: 1, r: 1 }, hp: 100, strength: 20, military: true, fortify: 0 }] } as unknown as PlayerView;
+  seat.tiles.forEach((t) => { t.owner = 0; });
+  const text = async () => {
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(TileCard, { view: seat, hex: { q: 1, r: 1 } })));
+    const said = host.textContent!;
+    await act(async () => root.unmount());
+    return said;
+  };
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  expect(await text()).toMatch(/Your territory.*Your Spearman/);
+  const { observer } = useGame.getState();
+  useGame.setState({ observer: { ...observer, active: true } });
+  expect(await text()).toMatch(/Switzerland.*Swiss Spearman/);
+  expect(await text()).not.toContain('Your');
+  useGame.setState({ observer });
+});
+
+it('names a watched plural people with its "the" on a city worth a free technology (#2883)', async () => {
+  const seat = { ...view('Celts'), cities: [{ id: 1, owner: 1, name: 'Sparta', pos: { q: 1, r: 1 }, population: 3, strength: 20, visible: true, greece_captive_tech: true }] } as unknown as PlayerView;
+  seat.players = [...seat.players, { id: 1, team: 1, faction: 'Sparta', name: 'AI 1' }] as unknown as PlayerView['players'];
+  const { observer } = useGame.getState();
+  useGame.setState({ observer: { ...observer, active: true } });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(TileCard, { view: seat, hex: { q: 1, r: 1 } })));
+  expect(host.textContent).toContain('The Celts get 1 free technology for taking it');
+  await act(async () => root.unmount());
+  useGame.setState({ observer });
+});
+
+it("leaves out the yields a wonder's placement note already lists, and keeps them when they differ", async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const yieldsRow = async (givesUp?: { food: number; production: number; gold: number; science: number }) => {
+    await act(async () => root.render(createElement(TileCard, { view: view('Switzerland'), hex: { q: 1, r: 1 }, note: 'The Marib Dam here gives up its yields.', givesUp })));
+    return host.querySelector('.tilecard-yields');
+  };
+  const { food, production, gold, science } = terrainYields('Switzerland', 'Hills');
+  const all = { food, production, gold, science };
+  expect(await yieldsRow()).not.toBeNull();
+  expect(await yieldsRow(all)).toBeNull();
+  expect(await yieldsRow({ ...all, food: food + 1 })).not.toBeNull();
+  await act(async () => root.unmount());
 });

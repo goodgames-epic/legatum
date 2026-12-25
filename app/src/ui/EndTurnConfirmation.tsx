@@ -1,4 +1,6 @@
 import { useId, useLayoutEffect, useRef } from 'react';
+import { keepTurns } from '../format';
+import { connectionOver, noConnectionReason } from '../connectionWords';
 import { useGame } from '../store';
 import { pendingDecisions, queueOrder, reviewDecision, type PendingDecision } from '../turnFlow';
 import { awayLine, awayPlayers, namesList, type AwayPlayer } from '../awayPlayers';
@@ -19,7 +21,7 @@ export function endTurnPrimaryLabel(first: PendingDecision | null | undefined, a
     return away.length ? (away.length === 1 ? `Wait for ${who}` : 'Wait for them') : 'Keep planning';
   }
   switch (first.kind) {
-    case 'diplomacy': return 'Respond to the offer';
+    case 'diplomacy': return first.call ? 'Answer call to arms' : 'Answer offer';
     case 'siege': return 'Go to the city';
     case 'goal': return first.act ?? first.title;
     case 'freeTechs': return first.label;
@@ -48,7 +50,10 @@ export function EndTurnConfirmation({ onConfirm }: { onConfirm: () => void }) {
   const awayKey = useGame((s) => JSON.stringify(awayPlayers(s)));
   const away = JSON.parse(awayKey) as AwayPlayer[];
   const offline = useGame((s) => s.client?.kind === 'remote' && s.net?.conn !== 'open');
+  const net = useGame((s) => s.net);
   const blocked = useGame((s) => !!s.busy) || offline;
+  // The connection is over: the way on is the banner's buttons, which this dialog would cover and block.
+  const over = offline && !!net && connectionOver(net);
   const dialog = useRef<HTMLDialogElement>(null);
   const firstButton = useRef<HTMLButtonElement>(null);
   const title = useId();
@@ -66,6 +71,7 @@ export function EndTurnConfirmation({ onConfirm }: { onConfirm: () => void }) {
     firstButton.current?.focus({ preventScroll: true });
     return () => { el.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }); };
   }, [current, review]);
+  useLayoutEffect(() => { if (over && current) close(); }, [over, current]);
   if (!current || !review) return null;
   // VP you could still score this turn: the primary claims it when no decision comes first.
   const points = pointsAvailable(review.view, review.orders, errors[review.seat]);
@@ -87,9 +93,9 @@ export function EndTurnConfirmation({ onConfirm }: { onConfirm: () => void }) {
       {away.length > 0 && <>{awayLine(away, 'turn')}{pending.length ? ' ' : ''}</>}
       {pending.length > 0 && <>{pending.length === 1 ? 'This still needs you.' : `These ${pending.length} still need you.`} Units without orders stay put and come back next turn.</>}
     </p>
-    {pending.length > 0 && <ul>{pending.map((d) => <li key={`${d.kind}-${'id' in d ? d.id : ''}`}>{d.label}</li>)}</ul>}
+    {pending.length > 0 && <ul>{pending.map((d) => <li key={`${d.kind}-${'id' in d ? d.id : ''}`}>{keepTurns(d.label)}</li>)}</ul>}
     {points.vp > 0 && <p id={pointsLine} className="end-turn-points" data-testid="end-turn-points"><b>{availableWords(points.vp)}</b>: you can {sourceList(points)}.</p>}
-    {offline && <p className="act-reason" role="status">Reconnecting to the host. You can end the turn once it is back.</p>}
+    {offline && <p className="act-reason" role="status">{noConnectionReason(net)}</p>}
     <div className="end-turn-actions">
       <button ref={firstButton} className="btn primary" disabled={blocked} onClick={() => {
         close();

@@ -3,7 +3,7 @@
 //! Covers every active combat theater (attacking enemy cities, defending threatened own cities,
 //! and active field clashes within 3 hexes of enemies at War) using Portfolio Greedy Search
 //! (PGS) + per-unit coordinate descent directly on a local `PlayerView`-only tactical arena
-//! stepped with `legatum_core::rules::resolve_tactical_turn` + lightweight city healing.
+//! stepped with `legatum_core::rules::play_tactical_turn` + lightweight city healing.
 //!
 //! Design invariants:
 //! - **Zero fog cheating:** builds its local tactical arena strictly from `PlayerView` (visible
@@ -20,17 +20,20 @@
 use super::determinize;
 use super::{PlanKind, SearchConfig, SearchEvent, SearchOption};
 use crate::ScriptedBrain;
+use crate::arena::{Arena, Window};
 use legatum_core::data;
-use legatum_core::forecast::{AttackMode, forecast_attack_mode, ranged_shot_clear};
+use legatum_core::flat_map::FlatMap;
+use legatum_core::forecast::{AttackMode, forecast_attack_mode_quiet, ranged_shot_clear};
 use legatum_core::game::blank_game;
+use legatum_core::kind_set::KindSet;
 use legatum_core::rng::Rng;
 use legatum_core::rules::units::order_unit;
-use legatum_core::rules::{is_military, resolve_tactical_turn};
+use legatum_core::rules::{is_military, play_tactical_turn};
 use legatum_core::state::Map;
 use legatum_core::view::UnitView;
 use legatum_core::{
     AiDifficulty, CityId, GameState, Hex, Order, PlayerId, PlayerView, TechId, Terrain, UnitId,
-    UnitKind, ViewDetail,
+    UnitKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -248,34 +251,12 @@ fn find_theaters(view: &PlayerView) -> Vec<Theater> {
     theaters
 }
 
-/// Local tactical arena built strictly from `PlayerView`.
-/// Offset `(c0, r0)` has even `r0` so odd-r hex adjacency is preserved identically.
-#[derive(Clone)]
-struct ViewArena {
-    state: GameState,
-    c0: i32,
-    r0: i32,
-}
-
-impl ViewArena {
+impl Arena {
+    /// Local tactical arena built strictly from `PlayerView`.
     fn from_view(view: &PlayerView, theater: &Theater, seed: u64) -> Self {
-        let (cc, cr) = theater.center.to_offset();
-        let span = 2 * ARENA_WINDOW + 1;
-        let w = span.min(view.width);
-        let c0 = (cc - ARENA_WINDOW).clamp(0, view.width - w);
-        let mut r0 = (cr - ARENA_WINDOW).clamp(0, (view.height - span).max(0));
-        r0 -= r0 & 1; // keep even row parity for odd-r coordinates
-        let h = (span + 1).min(view.height - r0);
-
+        let window = Window::around(theater.center, ARENA_WINDOW, view.width, view.height);
+        let Window { c0, r0, w, h } = window;
         let me = view.me;
-        let inside = |p: Hex| {
-            let (c, r) = p.to_offset();
-            c >= c0 && c < c0 + w && r >= r0 && r < r0 + h
-        };
-        let shift = |p: Hex| {
-            let (c, r) = p.to_offset();
-            Hex::from_offset(c - c0, r - r0)
-        };
         let enemy_team = view.team_of(theater.enemy);
         let is_hostile = |owner: PlayerId| {
             owner != me
@@ -286,17 +267,11 @@ impl ViewArena {
         let is_combatant = |owner: PlayerId| owner == me || is_hostile(owner);
 
         // Cities inside the window belonging to me or at-war enemies.
-        let mut cities = BTreeMap::new();
+        let mut cities = FlatMap::new();
         for c in &view.cities {
-            if is_combatant(c.owner) && inside(c.pos) {
+            if is_combatant(c.owner) && window.holds(c.pos) {
                 let mut city = determinize::city_from_view(c, view.turn, me);
-                city.pos = shift(city.pos);
-                city.grown_tiles = city
-                    .grown_tiles
-                    .iter()
-                    .filter(|t| inside(**t))
-                    .map(|t| shift(*t))
-                    .collect();
+                window.shift_city(&mut city);
                 cities.insert(city.id, city);
             }
         }
@@ -305,7 +280,7 @@ impl ViewArena {
         let blocked_cities: BTreeSet<Hex> = view
             .cities
             .iter()
-            .filter(|c| !is_combatant(c.owner) && inside(c.pos))
+            .filter(|c| !is_combatant(c.owner) && window.holds(c.pos))
             .map(|c| c.pos)
             .collect();
 
@@ -344,6 +319,9 @@ impl ViewArena {
         }
 
         let mut setup = determinize::setup_for(view, seed);
+        for ps in &mut setup.players {
+            ps.name.clear();
+        }
         setup.legacy_all_war = true;
         setup.barbarians = false;
         setup.width = w;
@@ -351,14 +329,21 @@ impl ViewArena {
 
         let mut s = blank_game(&setup, map);
         s.turn = view.turn;
-        let my_techs: BTreeSet<_> = view.research.known.iter().copied().collect();
+        let my_techs: KindSet<_> = view.research.known.iter().copied().collect();
         let tiles_len = s.map.len();
         for p in &view.players {
+            let alive = p.alive && is_combatant(p.id);
             let player = s.player_mut(p.id);
-            player.alive = p.alive && is_combatant(p.id);
-            player.techs = my_techs.clone();
-            for i in 0..tiles_len {
-                player.explored.set(i);
+            player.alive = alive;
+            player.name.clear();
+            player.tile_memory.clear();
+            if alive {
+                player.techs = my_techs.clone();
+                for i in 0..tiles_len {
+                    player.explored.set(i);
+                }
+            } else {
+                player.explored = legatum_core::bitset::BitSet::new(0);
             }
         }
         s.cities = cities;
@@ -369,19 +354,11 @@ impl ViewArena {
         let mut next_unit = 1u32;
         for u in &view.units {
             next_unit = next_unit.max(u.id.0 + 1);
-            if !is_combatant(u.owner) || !inside(u.pos) || data::is_aircraft(u.kind) {
+            if !is_combatant(u.owner) || !window.holds(u.pos) || data::is_aircraft(u.kind) {
                 continue;
             }
             let mut unit = determinize::unit_from_view(u, view);
-            unit.pos = shift(unit.pos);
-            unit.goto = unit.goto.filter(|g| inside(*g)).map(shift);
-            if unit.path.iter().all(|p| inside(*p)) {
-                unit.path = unit.path.iter().map(|p| shift(*p)).collect();
-            } else {
-                unit.path.clear();
-                unit.path_stop_on_block = false;
-            }
-            unit.automation = None;
+            window.shift_unit(&mut unit);
             occupied.insert(unit.pos);
             s.units.insert(unit.id, unit);
         }
@@ -390,7 +367,7 @@ impl ViewArena {
         for o in &view.observed_threats {
             next_unit = next_unit.max(o.unit.0 + 1);
             if !is_hostile(o.owner)
-                || !inside(o.pos)
+                || !window.holds(o.pos)
                 || view.turn.saturating_sub(o.seen_turn) > MAX_THREAT_AGE
                 || s.units.contains_key(&o.unit)
                 || !is_combat_unit(o.kind)
@@ -401,7 +378,7 @@ impl ViewArena {
             if view.tiles[(rr * view.width + rc) as usize].visible {
                 continue;
             }
-            let pos = shift(o.pos);
+            let pos = window.shift(o.pos);
             if occupied.contains(&pos) || s.map.move_cost(pos).is_none() {
                 continue;
             }
@@ -411,79 +388,15 @@ impl ViewArena {
         }
         s.next_unit_id = next_unit;
 
-        Self { state: s, c0, r0 }
+        Self { state: s, window }
     }
 
-    fn to_arena(&self, h: Hex) -> Option<Hex> {
-        let (c, r) = h.to_offset();
-        let at = Hex::from_offset(c - self.c0, r - self.r0);
-        self.state.map.contains(at).then_some(at)
-    }
-
-    fn to_real(&self, h: Hex) -> Hex {
-        let (c, r) = h.to_offset();
-        Hex::from_offset(c + self.c0, r + self.r0)
-    }
-
-    fn order_in(&self, o: &Order) -> Option<Order> {
-        let mapped = match o {
-            Order::MoveUnit { unit, to } | Order::MoveUnitPath { unit, to, .. }
-                if self.to_arena(*to).is_none() =>
-            {
-                Order::MoveUnit {
-                    unit: *unit,
-                    to: self.toward(*to)?,
-                }
-            }
-            Order::MoveUnit { unit, to } => Order::MoveUnit {
-                unit: *unit,
-                to: self.to_arena(*to)?,
-            },
-            Order::MoveUnitPath {
-                unit,
-                to,
-                path,
-                stop_on_block,
-            } => match path
-                .iter()
-                .map(|h| self.to_arena(*h))
-                .collect::<Option<_>>()
-            {
-                Some(path) => Order::MoveUnitPath {
-                    unit: *unit,
-                    to: self.to_arena(*to)?,
-                    path,
-                    stop_on_block: *stop_on_block,
-                },
-                None => Order::MoveUnit {
-                    unit: *unit,
-                    to: self.to_arena(*to)?,
-                },
-            },
-            Order::RangedAttack { unit, target } => Order::RangedAttack {
-                unit: *unit,
-                target: self.to_arena(*target)?,
-            },
-            Order::SleepUnit { .. } | Order::SkipUnit { .. } => o.clone(),
-            _ => return None,
-        };
-        order_unit(&mapped)
-            .is_some_and(|u| self.state.units.contains_key(&u))
-            .then_some(mapped)
-    }
-
-    fn order_out(&self, o: &Order) -> Order {
-        match o {
-            Order::MoveUnit { unit, to } => Order::MoveUnit {
-                unit: *unit,
-                to: self.to_real(*to),
-            },
-            Order::RangedAttack { unit, target } => Order::RangedAttack {
-                unit: *unit,
-                target: self.to_real(*target),
-            },
-            other => other.clone(),
+    /// `order_in` without upgrades, which this search doesn't play: the unit holds instead.
+    fn fight_order_in(&self, o: &Order) -> Option<Order> {
+        if matches!(o, Order::UpgradeUnit { .. }) {
+            return None;
         }
+        self.order_in(o)
     }
 
     /// Whether an arena order can stand in the real game. The arena turns closed neutral land
@@ -499,19 +412,10 @@ impl ViewArena {
             .find(|u| u.id == unit)
             .is_none_or(|u| u.moves_left > 0 && ranged_shot_clear(view, u, self.to_real(target)))
     }
-
-    fn toward(&self, real: Hex) -> Option<Hex> {
-        self.state
-            .map
-            .hexes()
-            .filter(|h| self.state.map.move_cost(*h).is_some())
-            .filter(|h| !self.state.units.values().any(|u| u.pos == *h))
-            .min_by_key(|h| (self.to_real(*h).distance(real), *h))
-    }
 }
 
 /// Lightweight city healing matching `legatum_core::rules::cities::heal_cities` without running
-/// economy/production/growth. Called right after `resolve_tactical_turn` (when `state.turn` has
+/// economy/production/growth. Called right after `play_tactical_turn` (when `state.turn` has
 /// just been incremented, so `prev_turn = state.turn - 1`).
 fn heal_arena_cities(state: &mut GameState) {
     let prev_turn = state.turn.saturating_sub(1);
@@ -559,13 +463,13 @@ fn fast_tactical_orders_state(
         .and_then(|id| state.cities.get(&id))
         .filter(|c| c.owner != me)
         .map(|c| (c.pos, c.hp));
-    let own_cities: BTreeSet<Hex> = state
+    let own_cities: Vec<Hex> = state
         .cities
         .values()
         .filter(|c| c.owner == me)
         .map(|c| c.pos)
         .collect();
-    let occupied: BTreeSet<Hex> = state.units.values().map(|u| u.pos).collect();
+    let occupied: Vec<Hex> = state.units.values().map(|u| u.pos).collect();
     let knows_steel = state.player(me).techs.contains(&TechId::Steel);
 
     let mut out = Vec::new();
@@ -634,7 +538,7 @@ fn fast_tactical_orders_state(
     }
 
     // Pass 2: Melee units (strength-aware attacks, breach/storm, hold garrison, or advance).
-    let mut claimed: BTreeSet<Hex> = BTreeSet::new();
+    let mut claimed: Vec<Hex> = Vec::new();
     for u in state
         .units
         .values()
@@ -710,7 +614,7 @@ fn fast_tactical_orders_state(
                 })
                 .min_by_key(|n| (n.distance(goal), *n))
             {
-                claimed.insert(step);
+                claimed.push(step);
                 out.push(Order::MoveUnit {
                     unit: u.id,
                     to: step,
@@ -726,6 +630,7 @@ fn fast_tactical_orders_state(
 struct PreservationWeights {
     own_loss_pct: i64,
     veteran_value_pct: i64,
+    celt_sack_score: bool,
 }
 
 impl PreservationWeights {
@@ -733,6 +638,7 @@ impl PreservationWeights {
         Self {
             own_loss_pct: i64::from(d.unit_preservation.max(100)),
             veteran_value_pct: i64::from(d.veteran_value_percent.max(0)),
+            celt_sack_score: d.celt_sack_score > 0,
         }
     }
 
@@ -766,11 +672,15 @@ fn score_arena(
     let mut d_enemy_army = 0i32;
 
     // 1. City ownership changes (captures and losses).
+    let my_faction = start.player(me).faction;
     for c in start.cities.values() {
         let was_mine = c.owner == me;
-        let now_owner = end.cities.get(&c.id).map(|e| e.owner);
+        let now_city = end.cities.get(&c.id);
+        let now_owner = now_city.map(|e| e.owner);
         let now_mine = now_owner == Some(me);
         let is_target = Some(c.id) == theater.city;
+        let mongol_unwalled = my_faction == legatum_core::Faction::Mongols
+            && !legatum_core::data::has_building(&c.buildings, legatum_core::BuildingKind::Walls);
         if !was_mine && now_mine {
             let base = if is_target { 600 } else { 520 } + 80 * i64::from(c.population);
             total += base + early_turns * 60;
@@ -780,12 +690,16 @@ fn score_arena(
             if c.original_capital {
                 d_capitals_pts += 250;
             }
+        } else if !was_mine
+            && now_owner.is_none()
+            && preservation.celt_sack_score
+            && my_faction == legatum_core::Faction::Celts
+        {
+            // Celts sack non-capitals on capture (`celt_sack_score > 0`); reward the city kill.
+            let base = if is_target { 520 } else { 440 } + 70 * i64::from(c.population);
+            total += base + early_turns * 60;
+            d_enemy_cities -= 1;
         } else if was_mine && !now_mine {
-            let mongol_unwalled = start.player(me).faction == legatum_core::Faction::Mongols
-                && !legatum_core::data::has_building(
-                    &c.buildings,
-                    legatum_core::BuildingKind::Walls,
-                );
             let base = if is_target { 750 } else { 650 }
                 + 100 * i64::from(c.population)
                 + if mongol_unwalled { 250 } else { 0 };
@@ -797,29 +711,16 @@ fn score_arena(
                 d_capitals_pts -= 250;
             }
         } else if is_target {
-            let after_hp = end.cities.get(&c.id).map_or(0, |e| e.hp);
-            let hp_delta = i64::from(c.hp - after_hp);
-            let walls_delta = end
-                .cities
-                .get(&c.id)
-                .map_or(0, |e| i64::from(e.walls_damage - c.walls_damage));
+            let hp_delta = i64::from(c.hp - now_city.map_or(0, |e| e.hp));
+            let walls_delta = now_city.map_or(0, |e| i64::from(e.walls_damage - c.walls_damage));
             match theater.kind {
-                TheaterKind::Attack => {
-                    // Uncaptured city HP heals back (+20/turn), so chip damage is weighted
-                    // conservatively to avoid trading whole units for temporary HP; actual
-                    // captures and permanent wall damage carry the real reward.
-                    total += hp_delta / 2 + walls_delta;
-                }
+                TheaterKind::Attack => total += hp_delta / 2 + walls_delta,
                 TheaterKind::Defend => {
-                    let mongol_unwalled = start.player(me).faction
-                        == legatum_core::Faction::Mongols
-                        && !legatum_core::data::has_building(
-                            &c.buildings,
-                            legatum_core::BuildingKind::Walls,
-                        );
-                    let hp_mult = if mongol_unwalled { 3 } else { 2 };
-                    let min_hp = if mongol_unwalled { 25 } else { 40 };
-                    let gar_bonus = if mongol_unwalled { 120 } else { 40 };
+                    let (hp_mult, min_hp, gar_bonus) = if mongol_unwalled {
+                        (3, 25, 120)
+                    } else {
+                        (2, 40, 40)
+                    };
                     total -= hp_delta * hp_mult + walls_delta;
                     if end
                         .units
@@ -904,6 +805,7 @@ struct PrecomputedFoes {
 
 fn precompute_foes(
     arena: &GameState,
+    public: &legatum_core::PublicView,
     me: PlayerId,
     theater: &Theater,
     seed: u64,
@@ -914,136 +816,388 @@ fn precompute_foes(
         TheaterKind::Defend => theater.city,
         _ => None,
     };
-    let public = legatum_core::public_view(arena);
-    super::with_rollout_views(|cache| {
-        for p in arena.players.iter().filter(|p| p.alive && p.id != me) {
-            let view = legatum_core::player_view_cached(
-                arena,
-                p.id,
-                &public,
-                ViewDetail::Decisions,
-                cache,
-            );
-            let b = ScriptedBrain::with_difficulty(
-                p.faction,
-                Rng::derive(seed, &[JOINT_STREAM, 1, p.id.0 as u64]).next_u64(),
-                p.id,
-                AiDifficulty::Hard,
-            );
-            hard.insert(p.id, b.tactical_orders(&view, foe_target));
-            sortie.insert(p.id, fast_tactical_orders_state(arena, p.id, foe_target));
-        }
-    });
+    for p in arena.players.iter().filter(|p| p.alive && p.id != me) {
+        let view = legatum_core::tactical_view(arena, p.id, public);
+        let b = ScriptedBrain::with_difficulty(
+            p.faction,
+            Rng::derive(seed, &[JOINT_STREAM, 1, p.id.0 as u64]).next_u64(),
+            p.id,
+            AiDifficulty::Hard,
+        );
+        hard.insert(p.id, b.tactical_orders(&view, foe_target));
+        sortie.insert(p.id, fast_tactical_orders_state(arena, p.id, foe_target));
+    }
     PrecomputedFoes { hard, sortie }
 }
 
-/// Run one 2-turn arena rollout with our Turn-1 orders fixed to `my_orders`.
-#[allow(clippy::too_many_arguments)]
-fn rollout_one(
-    arena: &GameState,
-    me: PlayerId,
-    theater: &Theater,
-    center_arena: Hex,
-    my_orders: &[Order],
-    foe_t1: &BTreeMap<PlayerId, Vec<Order>>,
-    dice_seed: u64,
-    value_ctx: Option<&super::value_fn::PositionFeatures>,
-    preservation: PreservationWeights,
-) -> i64 {
-    let mut s = arena.clone();
-    s.dice_seed = Some(dice_seed);
-    let my_target = match theater.kind {
-        TheaterKind::Attack => theater.city,
-        _ => None,
-    };
-    let foe_target = match theater.kind {
-        TheaterKind::Defend => theater.city,
-        _ => None,
-    };
-    let mut decided = None;
-    for t in 1..=HORIZON {
-        let mut orders: BTreeMap<PlayerId, Vec<Order>> = BTreeMap::new();
-        if t == 1 {
-            orders.insert(me, my_orders.to_vec());
-            for (pid, fo) in foe_t1 {
-                orders.insert(*pid, fo.clone());
-            }
-        } else {
-            orders.insert(me, fast_tactical_orders_state(&s, me, my_target));
-            for p in s.players.iter().filter(|p| p.alive && p.id != me) {
-                orders.insert(p.id, fast_tactical_orders_state(&s, p.id, foe_target));
-            }
+/// Reset a tactical arena scratch `GameState` to match `src` (with `dice_seed` set)
+/// while reusing heap allocations for `map.tiles`, `players`, `units`, and `cities`.
+/// Exhaustively destructures `GameState`, `Map`, and `Player` so newly added fields
+/// fail to compile until handled here.
+fn reset_arena_state(dst: &mut GameState, src: &GameState, dice_seed: u64) {
+    let GameState {
+        dice_seed: src_dice_seed,
+        wonders_discovered,
+        barbarians,
+        diplomacy,
+        setup: _,
+        turn,
+        map,
+        players,
+        units,
+        cities,
+        next_unit_id,
+        next_city_id,
+        winner,
+        finished,
+        continued_after_victory,
+        vp_holds,
+        era_firsts,
+        aircraft,
+        air_recons,
+        air_contacts,
+        history,
+    } = src;
+    let legatum_core::state::Map {
+        width: _,
+        height: _,
+        tiles,
+        road_hub,
+        roaded,
+        .. // crate-private `sight` cache is shared across clones of the arena map
+    } = map;
+    dst.dice_seed = *src_dice_seed;
+    dst.turn = *turn;
+    dst.map.tiles.clone_from(tiles);
+    dst.map.road_hub = *road_hub;
+    dst.map.roaded = *roaded;
+    dst.units.clone_from(units);
+    dst.cities.clone_from(cities);
+    dst.next_unit_id = *next_unit_id;
+    dst.next_city_id = *next_city_id;
+    dst.winner = *winner;
+    dst.finished = *finished;
+    dst.continued_after_victory = *continued_after_victory;
+    if dst.wonders_discovered != *wonders_discovered {
+        dst.wonders_discovered.clone_from(wonders_discovered);
+    }
+    if dst.vp_holds != *vp_holds {
+        dst.vp_holds.clone_from(vp_holds);
+    }
+    if dst.era_firsts != *era_firsts {
+        dst.era_firsts.clone_from(era_firsts);
+    }
+    if dst.aircraft != *aircraft {
+        dst.aircraft.clone_from(aircraft);
+    }
+    if dst.air_recons != *air_recons {
+        dst.air_recons.clone_from(air_recons);
+    }
+    if dst.air_contacts != *air_contacts {
+        dst.air_contacts.clone_from(air_contacts);
+    }
+    if dst.history != *history {
+        dst.history.clone_from(history);
+    }
+    if dst.barbarians != *barbarians {
+        dst.barbarians.clone_from(barbarians);
+    }
+    if dst.diplomacy != *diplomacy {
+        dst.diplomacy.clone_from(diplomacy);
+    }
+    for (dp, sp) in dst.players.iter_mut().zip(players) {
+        if !sp.alive && !dp.alive {
+            continue;
         }
-        let (mut next, _) = resolve_tactical_turn(&s, &orders);
-        heal_arena_cities(&mut next);
-        s = next;
-
-        if let Some(cid) = theater.city {
-            let owner = s.cities.get(&cid).map(|c| c.owner);
-            let done = match theater.kind {
-                TheaterKind::Attack => owner == Some(me) || owner.is_none(),
-                TheaterKind::Defend => owner != Some(me),
-                TheaterKind::Field => false,
-            };
-            if done {
-                decided = Some(t);
-                break;
-            }
+        let legatum_core::state::Player {
+            id: _,
+            name: _,
+            faction: _,
+            team: _,
+            is_human: _,
+            alive,
+            gold,
+            science_stored,
+            science_conversion,
+            researching,
+            research_queue,
+            research_goal,
+            techs,
+            explored,
+            tile_memory,
+            observed_threats,
+            failed_city_sites,
+            campaigns,
+            ruins_explored,
+            settlers_trained,
+            military_purchases,
+            science_history,
+            power_history,
+            decadence_percent,
+            fight,
+            eras,
+            great_work_completed,
+            great_work_holder,
+            faction_goal_done,
+            faction_goal_reached_before,
+            goal_holder,
+            hall_city,
+            diwan_city,
+            colonia_city,
+            tomb_work,
+            tomb_turns,
+            tomb_city,
+            scorched_earth_used,
+            free_techs_pending,
+            free_techs_from,
+            free_techs_captured,
+            free_techs_pool,
+            veterans_retired,
+            sakoku_turns,
+            goal_rule,
+            supply,
+            treatise,
+            food_tribute,
+            levy,
+            cities_bought,
+            wild_called_turn,
+        } = sp;
+        dp.alive = *alive;
+        dp.gold = *gold;
+        dp.science_stored = *science_stored;
+        dp.science_conversion = *science_conversion;
+        dp.researching = *researching;
+        dp.research_goal = *research_goal;
+        dp.techs = techs.clone();
+        dp.ruins_explored = *ruins_explored;
+        dp.settlers_trained = *settlers_trained;
+        dp.military_purchases = *military_purchases;
+        dp.decadence_percent = *decadence_percent;
+        dp.fight = *fight;
+        dp.great_work_completed = *great_work_completed;
+        dp.great_work_holder = *great_work_holder;
+        dp.faction_goal_done = *faction_goal_done;
+        dp.faction_goal_reached_before = *faction_goal_reached_before;
+        dp.goal_holder = *goal_holder;
+        dp.hall_city = *hall_city;
+        dp.diwan_city = *diwan_city;
+        dp.colonia_city = *colonia_city;
+        dp.tomb_work = *tomb_work;
+        dp.tomb_turns = *tomb_turns;
+        dp.tomb_city = *tomb_city;
+        dp.scorched_earth_used = *scorched_earth_used;
+        dp.free_techs_pending = *free_techs_pending;
+        dp.free_techs_from = *free_techs_from;
+        dp.free_techs_captured = *free_techs_captured;
+        dp.free_techs_pool = free_techs_pool.clone();
+        dp.veterans_retired = *veterans_retired;
+        dp.sakoku_turns = *sakoku_turns;
+        dp.goal_rule = *goal_rule;
+        dp.cities_bought = *cities_bought;
+        dp.wild_called_turn = *wild_called_turn;
+        if dp.explored != *explored {
+            dp.explored.clone_from(explored);
+        }
+        if dp.tile_memory != *tile_memory {
+            dp.tile_memory.clone_from(tile_memory);
+        }
+        if !dp.research_queue.is_empty() || !research_queue.is_empty() {
+            dp.research_queue.clone_from(research_queue);
+        }
+        if !dp.observed_threats.is_empty() || !observed_threats.is_empty() {
+            dp.observed_threats.clone_from(observed_threats);
+        }
+        if !dp.failed_city_sites.is_empty() || !failed_city_sites.is_empty() {
+            dp.failed_city_sites.clone_from(failed_city_sites);
+        }
+        if !dp.campaigns.is_empty() || !campaigns.is_empty() {
+            dp.campaigns.clone_from(campaigns);
+        }
+        if !dp.science_history.is_empty() || !science_history.is_empty() {
+            dp.science_history.clone_from(science_history);
+        }
+        if !dp.power_history.is_empty() || !power_history.is_empty() {
+            dp.power_history.clone_from(power_history);
+        }
+        if !dp.eras.is_empty() || !eras.is_empty() {
+            dp.eras.clone_from(eras);
+        }
+        if !dp.supply.is_empty() || !supply.is_empty() {
+            dp.supply.clone_from(supply);
+        }
+        if dp.treatise != *treatise {
+            dp.treatise.clone_from(treatise);
+        }
+        if dp.food_tribute != *food_tribute {
+            dp.food_tribute.clone_from(food_tribute);
+        }
+        if dp.levy != *levy {
+            dp.levy.clone_from(levy);
         }
     }
-    score_arena(
-        arena,
-        &s,
-        me,
-        theater,
-        center_arena,
-        decided,
-        value_ctx,
-        preservation,
-    )
+    debug_assert_eq!(dst, src, "arena scratch reset diverged from arena state");
+    dst.dice_seed = Some(dice_seed);
 }
 
-/// Evaluate a candidate Turn-1 order vector on `n_samples` CRN seeds (alternating Hard/Sortie foe).
-#[allow(clippy::too_many_arguments)]
-fn eval_candidate(
-    arena: &GameState,
+/// One theater's rollouts: the fixed inputs, and the scores already worked out.
+struct Rollouts<'a> {
+    arena: &'a GameState,
+    scratch: Option<GameState>,
+    my_orders: Vec<Order>,
     me: PlayerId,
-    theater: &Theater,
+    theater: &'a Theater,
     center_arena: Hex,
-    base_other: &[Order],
-    unit_orders: &[Order],
-    foes: &PrecomputedFoes,
-    seeds: &[u64],
-    n_samples: usize,
-    budget_left: &mut usize,
-    value_ctx: Option<&super::value_fn::PositionFeatures>,
+    base_other: &'a [Order],
+    foes: &'a PrecomputedFoes,
+    value_ctx: Option<&'a super::value_fn::PositionFeatures>,
     preservation: PreservationWeights,
-) -> i64 {
-    let mut combined = Vec::with_capacity(base_other.len() + unit_orders.len());
-    combined.extend_from_slice(base_other);
-    combined.extend_from_slice(unit_orders);
+    /// Per candidate (`unit_orders`), its scores so far.
+    known: Vec<(Vec<Order>, Vec<KnownScore>)>,
+}
 
-    let count = n_samples.min(seeds.len()).min(*budget_left);
-    if count == 0 {
-        return i64::MIN;
-    }
-    let mut sum = 0i64;
-    for (i, &seed) in seeds.iter().take(count).enumerate() {
-        let foe_t1 = if i % 2 == 0 { &foes.hard } else { &foes.sortie };
-        sum += rollout_one(
-            arena,
+struct KnownScore {
+    /// Which Turn-1 foe response it met.
+    sortie: bool,
+    /// The dice seed it holds for; `None` when the rollout drew no lots, so it holds for all.
+    seed: Option<u64>,
+    score: i64,
+}
+
+impl Rollouts<'_> {
+    /// Play `unit_orders` (combined with `base_other`) out against one foe response and score.
+    fn play(&mut self, unit_orders: &[Order], sortie: bool, dice_seed: u64) -> i64 {
+        let (me, theater) = (self.me, self.theater);
+        let foe_t1 = if sortie {
+            &self.foes.sortie
+        } else {
+            &self.foes.hard
+        };
+        let s = match &mut self.scratch {
+            Some(s) => {
+                reset_arena_state(s, self.arena, dice_seed);
+                s
+            }
+            slot => {
+                let mut fresh = self.arena.clone();
+                fresh.dice_seed = Some(dice_seed);
+                slot.insert(fresh)
+            }
+        };
+        self.my_orders.clear();
+        self.my_orders.extend_from_slice(self.base_other);
+        self.my_orders.extend_from_slice(unit_orders);
+        let my_target = match theater.kind {
+            TheaterKind::Attack => theater.city,
+            _ => None,
+        };
+        let foe_target = match theater.kind {
+            TheaterKind::Defend => theater.city,
+            _ => None,
+        };
+        let mut decided = None;
+        for t in 1..=HORIZON {
+            let mut orders: BTreeMap<PlayerId, Vec<Order>> = BTreeMap::new();
+            if t == 1 {
+                orders.insert(me, self.my_orders.clone());
+                for (pid, fo) in foe_t1 {
+                    orders.insert(*pid, fo.clone());
+                }
+            } else {
+                orders.insert(me, fast_tactical_orders_state(s, me, my_target));
+                for p in s.players.iter().filter(|p| p.alive && p.id != me) {
+                    orders.insert(p.id, fast_tactical_orders_state(s, p.id, foe_target));
+                }
+            }
+            play_tactical_turn(s, &orders);
+            heal_arena_cities(s);
+
+            if let Some(cid) = theater.city {
+                let owner = s.cities.get(&cid).map(|c| c.owner);
+                let done = match theater.kind {
+                    TheaterKind::Attack => owner == Some(me) || owner.is_none(),
+                    TheaterKind::Defend => owner != Some(me),
+                    TheaterKind::Field => false,
+                };
+                if done {
+                    decided = Some(t);
+                    break;
+                }
+            }
+        }
+        score_arena(
+            self.arena,
+            s,
             me,
             theater,
-            center_arena,
-            &combined,
-            foe_t1,
-            seed,
-            value_ctx,
-            preservation,
-        );
-        *budget_left -= 1;
+            self.center_arena,
+            decided,
+            self.value_ctx,
+            self.preservation,
+        )
     }
-    sum / count as i64
+
+    /// The score of one candidate on sample `i` (even samples meet the Hard foe, odd ones the
+    /// sortie). Combat has no dice, so most rollouts never read the seed and one answers for
+    /// every seed; the search also asks for the same candidate again and again.
+    fn score(&mut self, unit_orders: &[Order], i: usize, dice_seed: u64) -> i64 {
+        let sortie = i % 2 == 1;
+        let at = self
+            .known
+            .iter()
+            .position(|(orders, _)| orders == unit_orders);
+        let found = at.and_then(|at| {
+            self.known[at]
+                .1
+                .iter()
+                .find(|k| k.sortie == sortie && k.seed.is_none_or(|s| s == dice_seed))
+                .map(|k| k.score)
+        });
+        if let Some(score) = found
+            && !cfg!(debug_assertions)
+        {
+            return score;
+        }
+        let reads = legatum_core::dice_reads();
+        let score = self.play(unit_orders, sortie, dice_seed);
+        let seed = (legatum_core::dice_reads() != reads).then_some(dice_seed);
+        if let Some(found) = found {
+            debug_assert_eq!(found, score, "reused rollout score");
+            return found;
+        }
+        let entry = KnownScore {
+            sortie,
+            seed,
+            score,
+        };
+        match at {
+            Some(at) => self.known[at].1.push(entry),
+            None => self.known.push((unit_orders.to_vec(), vec![entry])),
+        }
+        score
+    }
+
+    /// Mean score of a candidate Turn-1 order vector on the first `n_samples` CRN seeds. A known
+    /// score still spends budget, so the budget counts samples, not playouts.
+    fn eval(
+        &mut self,
+        unit_orders: &[Order],
+        seeds: &[u64],
+        n_samples: usize,
+        budget_left: &mut usize,
+    ) -> i64 {
+        let count = n_samples.min(seeds.len()).min(*budget_left);
+        if count == 0 {
+            return i64::MIN;
+        }
+        *budget_left -= count;
+        let sum: i64 = seeds
+            .iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, &seed)| self.score(unit_orders, i, seed))
+            .sum();
+        sum / count as i64
+    }
 }
 
 /// Threat score for prioritizing enemy targets (Siege/ranged/high-strength/adjacent-to-our-city).
@@ -1065,7 +1219,7 @@ fn threat_score(e: &UnitView, theater: &Theater) -> i32 {
 /// Focused legal tactical portfolio for one theater unit (in arena coordinates).
 #[allow(clippy::too_many_arguments)]
 fn unit_portfolio(
-    arena: &ViewArena,
+    arena: &Arena,
     arena_view: &PlayerView,
     real_view: &PlayerView,
     unit: UnitId,
@@ -1105,7 +1259,7 @@ fn unit_portfolio(
     if u.ranged > 0 {
         if let Some(c) = enemy_city
             && c.pos.distance(u.pos) <= u.range
-            && forecast_attack_mode(arena_view, unit, c.pos, AttackMode::Ranged).is_some()
+            && forecast_attack_mode_quiet(arena_view, unit, c.pos, AttackMode::Ranged).is_some()
         {
             push_unique(Order::RangedAttack {
                 unit,
@@ -1115,7 +1269,9 @@ fn unit_portfolio(
         if let Some(low) = foes
             .iter()
             .filter(|e| e.pos.distance(u.pos) <= u.range)
-            .filter(|e| forecast_attack_mode(arena_view, unit, e.pos, AttackMode::Ranged).is_some())
+            .filter(|e| {
+                forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Ranged).is_some()
+            })
             .min_by_key(|e| (e.hp, e.id))
         {
             push_unique(Order::RangedAttack {
@@ -1126,7 +1282,9 @@ fn unit_portfolio(
         if let Some(hi) = foes
             .iter()
             .filter(|e| e.pos.distance(u.pos) <= u.range)
-            .filter(|e| forecast_attack_mode(arena_view, unit, e.pos, AttackMode::Ranged).is_some())
+            .filter(|e| {
+                forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Ranged).is_some()
+            })
             .max_by_key(|e| (threat_score(e, theater), std::cmp::Reverse(e.id)))
         {
             push_unique(Order::RangedAttack {
@@ -1143,7 +1301,7 @@ fn unit_portfolio(
         if charges {
             if let Some(c) = enemy_city
                 && c.pos.distance(u.pos) <= moves
-                && forecast_attack_mode(arena_view, unit, c.pos, AttackMode::Melee).is_some()
+                && forecast_attack_mode_quiet(arena_view, unit, c.pos, AttackMode::Melee).is_some()
             {
                 push_unique(Order::MoveUnit { unit, to: c.pos });
             }
@@ -1151,8 +1309,12 @@ fn unit_portfolio(
                 .iter()
                 .filter(|e| e.pos.distance(u.pos) <= moves)
                 .filter(|e| {
-                    forecast_attack_mode(arena_view, unit, e.pos, AttackMode::Melee)
-                        .is_some_and(|f| f.win_chance >= 35 || (e.hp <= 35 && f.win_chance >= 20))
+                    forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee)
+                        .is_some_and(|f| {
+                            f.win_chance >= 15
+                                || f.expected_damage_to_defender >= 25
+                                || (e.hp <= 45 && f.win_chance >= 10)
+                        })
                 })
                 .min_by_key(|e| (e.hp, e.id))
             {
@@ -1162,8 +1324,8 @@ fn unit_portfolio(
                 .iter()
                 .filter(|e| e.pos.distance(u.pos) <= moves)
                 .filter(|e| {
-                    forecast_attack_mode(arena_view, unit, e.pos, AttackMode::Melee)
-                        .is_some_and(|f| f.win_chance >= 40)
+                    forecast_attack_mode_quiet(arena_view, unit, e.pos, AttackMode::Melee)
+                        .is_some_and(|f| f.win_chance >= 20 || f.expected_damage_to_defender >= 25)
                 })
                 .max_by_key(|e| (threat_score(e, theater), std::cmp::Reverse(e.id)))
             {
@@ -1187,19 +1349,25 @@ fn unit_portfolio(
                 continue;
             }
             for n in at.neighbors() {
-                let Some(step) = arena.state.map.move_cost(n) else {
+                if arena.state.map.move_cost(n).is_none()
+                    || occupied.contains(&n)
+                    || enemy_cities.contains(&n)
+                    || real_view.cities.iter().any(|c| {
+                        c.pos == arena.to_real(n)
+                            && c.owner != u.owner
+                            && !real_view.at_war(u.owner, c.owner)
+                    })
+                {
+                    continue;
+                }
+                let Some(step) = arena
+                    .state
+                    .unit_step_cost_from(&arena.state.units[&unit], at, n)
+                    .filter(|&s| legatum_core::rules::movement::can_step(moves - spent, moves, s))
+                else {
                     continue;
                 };
-                if occupied.contains(&n) || enemy_cities.contains(&n) {
-                    continue;
-                }
-                let real_n = arena.to_real(n);
-                if real_view.cities.iter().any(|c| {
-                    c.pos == real_n && c.owner != u.owner && !real_view.at_war(u.owner, c.owner)
-                }) {
-                    continue;
-                }
-                let next = spent + step;
+                let next = (spent + step).min(moves);
                 if dist_cost.get(&n).is_none_or(|c| next < *c) {
                     dist_cost.insert(n, next);
                     frontier.push(n);
@@ -1209,25 +1377,17 @@ fn unit_portfolio(
 
         let center_arena = arena.to_arena(theater.center).unwrap_or(u.pos);
         let my_faction = arena.state.players[u.owner.0 as usize].faction;
+        let off = arena.state.setup.rule_experiments.faction_rules_off;
         let terrain_def = |h: Hex| -> i32 {
             arena.state.map.get(h).map_or(0, |t| {
-                legatum_core::data::terrain_defense_rules(
-                    arena.state.setup.rule_experiments.faction_rules_off,
-                    my_faction,
-                    t.terrain,
-                )
+                data::terrain_defense_rules(off, my_faction, t.terrain)
             })
         };
 
-        // Garrison swap: if defending and our city is empty & reachable, offer moving into it.
-        // Unwalled Mongol cities need even wounded units (hp >= 25) to prevent instant capture.
-        let garrison_min_hp = if my_faction == legatum_core::Faction::Mongols
-            && own_city.is_some_and(|oc| !oc.walls)
-        {
-            25
-        } else {
-            50
-        };
+        // Garrison swap: unwalled Mongol cities need even wounded units (hp >= 25).
+        let mongol_open =
+            my_faction == legatum_core::Faction::Mongols && own_city.is_some_and(|oc| !oc.walls);
+        let garrison_min_hp = if mongol_open { 25 } else { 50 };
         if let Some(oc) = own_city
             && u.pos != oc.pos
             && u.hp >= garrison_min_hp
@@ -1297,7 +1457,7 @@ fn unit_portfolio(
 /// Build squad-level coherent restarts for `theater.units` (in arena coordinates).
 /// Index 0 is always `hard_unit_orders`.
 fn squad_restarts(
-    arena: &ViewArena,
+    arena: &Arena,
     arena_view: &PlayerView,
     theater: &Theater,
     hard_unit_orders: &[Order],
@@ -1349,7 +1509,8 @@ fn squad_restarts(
             if let Some(u) = by_id.get(id)
                 && u.ranged > 0
                 && u.pos.distance(c.pos) <= u.range
-                && let Some(f) = forecast_attack_mode(arena_view, u.id, c.pos, AttackMode::Ranged)
+                && let Some(f) =
+                    forecast_attack_mode_quiet(arena_view, u.id, c.pos, AttackMode::Ranged)
             {
                 expected_ranged += f.expected_damage_to_defender;
             }
@@ -1361,7 +1522,7 @@ fn squad_restarts(
                 && (u.ranged == 0 || crate::composition::charges(u.kind));
             if u.ranged > 0
                 && u.pos.distance(c.pos) <= u.range
-                && forecast_attack_mode(arena_view, u.id, c.pos, AttackMode::Ranged).is_some()
+                && forecast_attack_mode_quiet(arena_view, u.id, c.pos, AttackMode::Ranged).is_some()
             {
                 Order::RangedAttack {
                     unit: u.id,
@@ -1369,7 +1530,7 @@ fn squad_restarts(
                 }
             } else if can_charge
                 && u.pos.distance(c.pos) <= moves
-                && forecast_attack_mode(arena_view, u.id, c.pos, AttackMode::Melee)
+                && forecast_attack_mode_quiet(arena_view, u.id, c.pos, AttackMode::Melee)
                     .is_some_and(|f| breachable || f.win_chance >= 35)
             {
                 Order::MoveUnit {
@@ -1391,7 +1552,7 @@ fn squad_restarts(
                 && (u.ranged == 0 || crate::composition::charges(u.kind));
             if u.ranged > 0
                 && u.pos.distance(c.pos) <= u.range
-                && forecast_attack_mode(arena_view, u.id, c.pos, AttackMode::Ranged).is_some()
+                && forecast_attack_mode_quiet(arena_view, u.id, c.pos, AttackMode::Ranged).is_some()
             {
                 Order::RangedAttack {
                     unit: u.id,
@@ -1400,7 +1561,7 @@ fn squad_restarts(
             } else if c.hp == 0
                 && can_charge
                 && u.pos.distance(c.pos) <= moves
-                && forecast_attack_mode(arena_view, u.id, c.pos, AttackMode::Melee).is_some()
+                && forecast_attack_mode_quiet(arena_view, u.id, c.pos, AttackMode::Melee).is_some()
             {
                 Order::MoveUnit {
                     unit: u.id,
@@ -1426,7 +1587,8 @@ fn squad_restarts(
                     .iter()
                     .filter(|e| e.pos.distance(u.pos) <= u.range)
                     .filter(|e| {
-                        forecast_attack_mode(arena_view, u.id, e.pos, AttackMode::Ranged).is_some()
+                        forecast_attack_mode_quiet(arena_view, u.id, e.pos, AttackMode::Ranged)
+                            .is_some()
                     })
                     .min_by_key(|e| (e.hp, e.id))
             {
@@ -1440,7 +1602,7 @@ fn squad_restarts(
                     .iter()
                     .filter(|e| e.pos.distance(u.pos) <= moves)
                     .filter(|e| {
-                        forecast_attack_mode(arena_view, u.id, e.pos, AttackMode::Melee)
+                        forecast_attack_mode_quiet(arena_view, u.id, e.pos, AttackMode::Melee)
                             .is_some_and(|f| f.win_chance >= 25)
                     })
                     .min_by_key(|e| (e.hp, e.id))
@@ -1466,7 +1628,8 @@ fn squad_restarts(
                     .iter()
                     .filter(|e| e.pos.distance(u.pos) <= u.range)
                     .filter(|e| {
-                        forecast_attack_mode(arena_view, u.id, e.pos, AttackMode::Ranged).is_some()
+                        forecast_attack_mode_quiet(arena_view, u.id, e.pos, AttackMode::Ranged)
+                            .is_some()
                     })
                     .max_by_key(|e| (threat_score(e, theater), std::cmp::Reverse(e.id)))
             {
@@ -1480,7 +1643,7 @@ fn squad_restarts(
                     .iter()
                     .filter(|e| e.pos.distance(u.pos) <= moves)
                     .filter(|e| {
-                        forecast_attack_mode(arena_view, u.id, e.pos, AttackMode::Melee)
+                        forecast_attack_mode_quiet(arena_view, u.id, e.pos, AttackMode::Melee)
                             .is_some_and(|f| f.win_chance >= 30)
                     })
                     .max_by_key(|e| (threat_score(e, theater), std::cmp::Reverse(e.id)))
@@ -1550,17 +1713,12 @@ pub(crate) fn choose(
         .collect();
     let mut fixed_units: BTreeSet<UnitId> = BTreeSet::new();
     let me_faction = view.faction_of(view.me);
-    if matches!(
-        me_faction,
-        legatum_core::Faction::Rome | legatum_core::Faction::Inca
-    ) {
-        for o in &scripted {
-            if let Order::FoundCity { unit, .. }
-            | Order::UpgradeUnit { unit, .. }
-            | Order::UpgradeSiege { unit, .. } = o
-            {
-                fixed_units.insert(*unit);
-            }
+    for o in &scripted {
+        if let Order::FoundCity { unit, .. }
+        | Order::UpgradeUnit { unit, .. }
+        | Order::UpgradeSiege { unit, .. } = o
+        {
+            fixed_units.insert(*unit);
         }
     }
     if me_faction == legatum_core::Faction::Rome {
@@ -1593,19 +1751,11 @@ pub(crate) fn choose(
         )
         .next_u64();
 
-        let arena = ViewArena::from_view(view, theater, base_seed);
+        let arena = Arena::from_view(view, theater, base_seed);
         let center_arena = arena.to_arena(theater.center).unwrap_or(Hex::new(0, 0));
-        let arena_view = super::with_rollout_views(|cache| {
-            let public = legatum_core::public_view(&arena.state);
-            legatum_core::player_view_cached(
-                &arena.state,
-                view.me,
-                &public,
-                ViewDetail::Decisions,
-                cache,
-            )
-        });
-        let foes = precompute_foes(&arena.state, view.me, theater, base_seed);
+        let public = legatum_core::tactical_public_view(&arena.state);
+        let arena_view = legatum_core::tactical_view(&arena.state, view.me, &public);
+        let foes = precompute_foes(&arena.state, &public, view.me, theater, base_seed);
 
         let search_seeds: Vec<u64> = (0..SEARCH_SAMPLES as u64)
             .map(|k| Rng::derive(base_seed, &[JOINT_STREAM, 99, k]).next_u64())
@@ -1618,7 +1768,7 @@ pub(crate) fn choose(
         let base_other: Vec<Order> = scripted
             .iter()
             .filter(|o| order_unit(o).is_some_and(|u| !theater_set.contains(&u)))
-            .filter_map(|o| arena.order_in(o))
+            .filter_map(|o| arena.fight_order_in(o))
             .collect();
 
         let hard_unit_orders: Vec<Order> = theater
@@ -1628,12 +1778,25 @@ pub(crate) fn choose(
                 scripted
                     .iter()
                     .find(|o| order_unit(o) == Some(uid))
-                    .and_then(|o| arena.order_in(o))
+                    .and_then(|o| arena.fight_order_in(o))
                     .unwrap_or(Order::SkipUnit { unit: uid })
             })
             .collect();
 
         let mut budget = per_theater_budget;
+        let mut rollouts = Rollouts {
+            arena: &arena.state,
+            scratch: None,
+            my_orders: Vec::new(),
+            me: view.me,
+            theater,
+            center_arena,
+            base_other: &base_other,
+            foes: &foes,
+            value_ctx: value_feats.as_ref(),
+            preservation,
+            known: Vec::new(),
+        };
 
         // Stage 1: Evaluate squad restarts on SEARCH_SAMPLES.
         let mut restarts: Vec<(&'static str, Vec<Order>)> = Vec::new();
@@ -1661,20 +1824,7 @@ pub(crate) fn choose(
                 restarts.push((name, cand));
             }
         }
-        let hard_score = eval_candidate(
-            &arena.state,
-            view.me,
-            theater,
-            center_arena,
-            &base_other,
-            &restarts[0].1,
-            &foes,
-            &search_seeds,
-            SEARCH_SAMPLES,
-            &mut budget,
-            value_feats.as_ref(),
-            preservation,
-        );
+        let hard_score = rollouts.eval(&restarts[0].1, &search_seeds, SEARCH_SAMPLES, &mut budget);
         let mut best_orders = restarts[0].1.clone();
         let mut best_score = hard_score;
         let mut best_name = restarts[0].0;
@@ -1683,20 +1833,7 @@ pub(crate) fn choose(
             if budget < SEARCH_SAMPLES {
                 break;
             }
-            let sc = eval_candidate(
-                &arena.state,
-                view.me,
-                theater,
-                center_arena,
-                &base_other,
-                cand,
-                &foes,
-                &search_seeds,
-                SEARCH_SAMPLES,
-                &mut budget,
-                value_feats.as_ref(),
-                preservation,
-            );
+            let sc = rollouts.eval(cand, &search_seeds, SEARCH_SAMPLES, &mut budget);
             if sc > best_score {
                 best_score = sc;
                 best_orders = cand.clone();
@@ -1737,25 +1874,10 @@ pub(crate) fn choose(
                     break;
                 }
                 if opts.len() <= 1 {
-                    if fixed_units.contains(&theater.units[u_idx]) {
-                        continue;
-                    }
-                    break;
+                    continue;
                 }
-                let current_screen = eval_candidate(
-                    &arena.state,
-                    view.me,
-                    theater,
-                    center_arena,
-                    &base_other,
-                    &best_orders,
-                    &foes,
-                    &search_seeds,
-                    SCREEN_SAMPLES,
-                    &mut budget,
-                    value_feats.as_ref(),
-                    preservation,
-                );
+                let current_screen =
+                    rollouts.eval(&best_orders, &search_seeds, SCREEN_SAMPLES, &mut budget);
                 let mut best_u_opt: Option<(i64, Order)> = None;
                 let mut trial = best_orders.clone();
                 for opt in opts {
@@ -1766,20 +1888,7 @@ pub(crate) fn choose(
                         break;
                     }
                     trial[u_idx] = opt.clone();
-                    let sc = eval_candidate(
-                        &arena.state,
-                        view.me,
-                        theater,
-                        center_arena,
-                        &base_other,
-                        &trial,
-                        &foes,
-                        &search_seeds,
-                        SCREEN_SAMPLES,
-                        &mut budget,
-                        value_feats.as_ref(),
-                        preservation,
-                    );
+                    let sc = rollouts.eval(&trial, &search_seeds, SCREEN_SAMPLES, &mut budget);
                     if sc > current_screen && best_u_opt.as_ref().is_none_or(|(b, _)| sc > *b) {
                         best_u_opt = Some((sc, opt.clone()));
                     }
@@ -1788,20 +1897,8 @@ pub(crate) fn choose(
                     && budget >= SEARCH_SAMPLES
                 {
                     trial[u_idx] = cand_opt.clone();
-                    let confirmed = eval_candidate(
-                        &arena.state,
-                        view.me,
-                        theater,
-                        center_arena,
-                        &base_other,
-                        &trial,
-                        &foes,
-                        &search_seeds,
-                        SEARCH_SAMPLES,
-                        &mut budget,
-                        value_feats.as_ref(),
-                        preservation,
-                    );
+                    let confirmed =
+                        rollouts.eval(&trial, &search_seeds, SEARCH_SAMPLES, &mut budget);
                     if confirmed > best_score {
                         best_score = confirmed;
                         best_orders[u_idx] = cand_opt;
@@ -1819,40 +1916,11 @@ pub(crate) fn choose(
         // mean_diff >= MIN_GAIN and positive paired t-statistic (mean^2 * n >= 2 * var, t >= 1.41).
         let mut final_gain = 0i64;
         let adopted = if best_score > hard_score && best_orders != hard_unit_orders {
-            let mut hard_comb = Vec::with_capacity(base_other.len() + hard_unit_orders.len());
-            hard_comb.extend_from_slice(&base_other);
-            hard_comb.extend_from_slice(&hard_unit_orders);
-
-            let mut best_comb = Vec::with_capacity(base_other.len() + best_orders.len());
-            best_comb.extend_from_slice(&base_other);
-            best_comb.extend_from_slice(&best_orders);
-
             let mut diffs: [i64; CONFIRM_SAMPLES] = [0; CONFIRM_SAMPLES];
             let mut sum_d = 0i64;
             for (i, &seed) in confirm_seeds.iter().enumerate() {
-                let foe_t1 = if i % 2 == 0 { &foes.hard } else { &foes.sortie };
-                let s_hard = rollout_one(
-                    &arena.state,
-                    view.me,
-                    theater,
-                    center_arena,
-                    &hard_comb,
-                    foe_t1,
-                    seed,
-                    value_feats.as_ref(),
-                    preservation,
-                );
-                let s_best = rollout_one(
-                    &arena.state,
-                    view.me,
-                    theater,
-                    center_arena,
-                    &best_comb,
-                    foe_t1,
-                    seed,
-                    value_feats.as_ref(),
-                    preservation,
-                );
+                let s_hard = rollouts.score(&hard_unit_orders, i, seed);
+                let s_best = rollouts.score(&best_orders, i, seed);
                 let d = s_best - s_hard;
                 diffs[i] = d;
                 sum_d += d;
@@ -1929,7 +1997,8 @@ pub(crate) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{ENEMY, ME, ViewBuilder};
+    use crate::fixture::{ENEMY, ME, ViewBuilder, off};
+    use legatum_core::Faction;
 
     #[test]
     fn rollout_ranged_orders_skip_a_weaker_target_behind_terrain() {
@@ -2039,17 +2108,19 @@ mod tests {
             .build();
         v.diplomacy.legacy = true;
         let archer = UnitId(1);
-        assert!(forecast_attack_mode(&v, archer, city, AttackMode::Ranged).is_none());
+        assert!(forecast_attack_mode_quiet(&v, archer, city, AttackMode::Ranged).is_none());
 
         let theater = find_theaters(&v)
             .into_iter()
             .find(|t| t.units.contains(&archer))
             .expect("the archer is in a theater");
-        let arena = ViewArena::from_view(&v, &theater, 1);
+        let arena = Arena::from_view(&v, &theater, 1);
         let arena_view = legatum_core::player_view(&arena.state, ME);
         let target = arena.to_arena(city).unwrap();
         // The blind spot: in the arena the Forest is Ocean, so the shot forecasts as clear.
-        assert!(forecast_attack_mode(&arena_view, archer, target, AttackMode::Ranged).is_some());
+        assert!(
+            forecast_attack_mode_quiet(&arena_view, archer, target, AttackMode::Ranged).is_some()
+        );
         let shot = Order::RangedAttack {
             unit: archer,
             target,
@@ -2144,56 +2215,37 @@ mod tests {
     #[test]
     fn fog_of_war_hidden_enemy_unit_does_not_change_output() {
         use crate::Brain;
-        use legatum_core::{Faction, GameSetup, view::player_view};
+        use legatum_core::{GameSetup, view::player_view};
         use std::sync::Arc;
 
-        let p0 = PlayerId(0);
-        let p1 = PlayerId(1);
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
         let mut setup = GameSetup::all_ai(123);
-        setup.width = 24;
-        setup.height = 16;
+        (
+            setup.width,
+            setup.height,
+            setup.legacy_all_war,
+            setup.barbarians,
+        ) = (24, 16, true, false);
         setup.players.truncate(2);
         setup.players[0].faction = Faction::India;
         setup.players[0].difficulty = AiDifficulty::Hard;
         setup.players[1].faction = Faction::Sparta;
         setup.players[1].difficulty = AiDifficulty::Hard;
-        setup.legacy_all_war = true;
-        setup.barbarians = false;
-        let map = Map::new(24, 16, Terrain::Plains);
-        let mut state_clean = blank_game(&setup, map);
+        let mut state_clean = blank_game(&setup, Map::new(24, 16, Terrain::Plains));
         state_clean.turn = 20;
 
-        // Visible active clash around (6, 6).
-        let u1 = determinize::fresh_unit(
-            &state_clean,
-            UnitId(1),
-            p0,
-            UnitKind::Archer,
-            Hex::new(5, 6),
-        );
-        let u2 = determinize::fresh_unit(
-            &state_clean,
-            UnitId(2),
-            p0,
-            UnitKind::Spearman,
-            Hex::new(6, 6),
-        );
-        let e1 = determinize::fresh_unit(
-            &state_clean,
-            UnitId(10),
-            p1,
-            UnitKind::Spearman,
-            Hex::new(7, 6),
-        );
-        state_clean.units.insert(u1.id, u1);
-        state_clean.units.insert(u2.id, u2);
-        state_clean.units.insert(e1.id, e1);
+        for (id, owner, kind, pos) in [
+            (UnitId(1), p0, UnitKind::Archer, Hex::new(5, 6)),
+            (UnitId(2), p0, UnitKind::Spearman, Hex::new(6, 6)),
+            (UnitId(10), p1, UnitKind::Spearman, Hex::new(7, 6)),
+        ] {
+            let u = determinize::fresh_unit(&state_clean, id, owner, kind, pos);
+            state_clean.units.insert(u.id, u);
+        }
         state_clean.next_unit_id = 11;
         legatum_core::visibility::update_explored(&mut state_clean);
 
-        // 1) Adding a hidden enemy Knight in deep fog changes public military score in PlayerView
-        //    (legitimate public scoreboard info), but Layer 2 `joint_tactics::choose` must still
-        //    produce identical orders and arena scores because the unit is outside PlayerView.
+        // 1) Hidden enemy Knight in deep fog must not alter Layer 2 orders or arena scores.
         let mut state_added = state_clean.clone();
         let hidden = determinize::fresh_unit(
             &state_added,
@@ -2205,12 +2257,9 @@ mod tests {
         state_added.units.insert(hidden.id, hidden);
         state_added.next_unit_id = 100;
 
-        let view_clean = player_view(&state_clean, p0);
-        let view_added = player_view(&state_added, p0);
-        assert!(
-            !view_added.units.iter().any(|u| u.id == UnitId(99)),
-            "hidden unit must be outside PlayerView"
-        );
+        let (view_clean, view_added) =
+            (player_view(&state_clean, p0), player_view(&state_added, p0));
+        assert!(!view_added.units.iter().any(|u| u.id == UnitId(99)));
 
         let hard_jt = ScriptedBrain::with_difficulty(Faction::India, 99, p0, AiDifficulty::Hard);
         let cfg_jt = SearchConfig::experimental_tactics();
@@ -2227,37 +2276,28 @@ mod tests {
             "hidden enemy unit must not alter jt arena evaluation"
         );
 
-        // 2) Repositioning a hidden enemy Knight in fog (from (20,12) to (11,6), just outside
-        //    sight range) keeps public PlayerView identical while mutating the true GameState.
-        //    Even when `observe_true_state` is supplied, the full 3-layer stack must ignore it.
+        // 2) Repositioning hidden Knight in fog must not alter full-stack orders or log.
         let mut state_moved = state_added.clone();
         state_moved.units.get_mut(&UnitId(99)).unwrap().pos = Hex::new(11, 6);
         let view_moved = player_view(&state_moved, p0);
-        assert!(
-            !view_moved.units.iter().any(|u| u.id == UnitId(99)),
-            "repositioned hidden unit must still be outside PlayerView"
-        );
+        assert!(!view_moved.units.iter().any(|u| u.id == UnitId(99)));
 
-        let mut brain_a = super::super::SearchBrain::new(
-            ScriptedBrain::with_difficulty(Faction::India, 99, p0, AiDifficulty::Hard),
-            SearchConfig::experimental_full(),
-        );
-        brain_a.observe_true_state(Arc::new(state_added));
-        let orders_a = brain_a.plan(&view_added);
-
-        let mut brain_b = super::super::SearchBrain::new(
-            ScriptedBrain::with_difficulty(Faction::India, 99, p0, AiDifficulty::Hard),
-            SearchConfig::experimental_full(),
-        );
-        brain_b.observe_true_state(Arc::new(state_moved));
-        let orders_b = brain_b.plan(&view_moved);
-
+        let run = |state, view| {
+            let mut b = super::super::SearchBrain::new(
+                ScriptedBrain::with_difficulty(Faction::India, 99, p0, AiDifficulty::Hard),
+                SearchConfig::experimental_full(),
+            );
+            b.observe_true_state(Arc::new(state));
+            (b.plan(view), b.log)
+        };
+        let (orders_a, log_a) = run(state_added, &view_added);
+        let (orders_b, log_b) = run(state_moved, &view_moved);
         assert_eq!(
             orders_a, orders_b,
             "hidden true-state unit position must not alter orders"
         );
         assert_eq!(
-            brain_a.log, brain_b.log,
+            log_a, log_b,
             "hidden true-state unit position must not alter search log"
         );
     }
@@ -2277,40 +2317,21 @@ mod tests {
         let sym = PreservationWeights {
             own_loss_pct: 100,
             veteran_value_pct: 0,
+            celt_sack_score: false,
         };
         assert_eq!(sym.effective_cost(100, 2), 100);
     }
 
     #[test]
     fn roman_fixed_upgrade_and_found_city_orders_survive_joint_tactics_in_combat_theater() {
-        let mut v = crate::fixture::ViewBuilder::new(20, 14)
-            .faction(legatum_core::Faction::Rome)
-            .city(1, crate::fixture::ME, crate::fixture::off(4, 6), 4)
-            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 4)
-            .unit(
-                1,
-                crate::fixture::ME,
-                UnitKind::Archer,
-                crate::fixture::off(6, 6),
-            )
-            .unit(
-                2,
-                crate::fixture::ME,
-                UnitKind::Spearman,
-                crate::fixture::off(7, 6),
-            )
-            .unit(
-                3,
-                crate::fixture::ME,
-                UnitKind::Archer,
-                crate::fixture::off(6, 7),
-            )
-            .unit(
-                4,
-                crate::fixture::ENEMY,
-                UnitKind::Spearman,
-                crate::fixture::off(8, 6),
-            )
+        let mut v = ViewBuilder::new(20, 14)
+            .faction(Faction::Rome)
+            .city(1, ME, off(4, 6), 4)
+            .city(2, ENEMY, off(10, 6), 4)
+            .unit(1, ME, UnitKind::Archer, off(6, 6))
+            .unit(2, ME, UnitKind::Spearman, off(7, 6))
+            .unit(3, ME, UnitKind::Archer, off(6, 7))
+            .unit(4, ENEMY, UnitKind::Spearman, off(8, 6))
             .build();
         v.units[1].level = 1;
         v.units[3].hp = 35;
@@ -2322,12 +2343,7 @@ mod tests {
             found_order.clone(),
             Order::SkipUnit { unit: UnitId(3) },
         ];
-        let brain = ScriptedBrain::with_difficulty(
-            legatum_core::Faction::Rome,
-            7,
-            crate::fixture::ME,
-            AiDifficulty::Hard,
-        );
+        let brain = ScriptedBrain::with_difficulty(Faction::Rome, 7, ME, AiDifficulty::Hard);
         let cfg = SearchConfig::experimental_full();
         let (out, _ev) = choose(&brain, &cfg, &v, scripted);
         assert!(
@@ -2347,44 +2363,24 @@ mod tests {
 
     #[test]
     fn roman_committed_founder_march_preserved_only_through_three_cities() {
-        let mut v = crate::fixture::ViewBuilder::new(22, 14)
-            .faction(legatum_core::Faction::Rome)
-            .city(1, crate::fixture::ME, crate::fixture::off(3, 6), 3)
-            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 3)
-            .unit(
-                1,
-                crate::fixture::ME,
-                UnitKind::Spearman,
-                crate::fixture::off(7, 6),
-            )
-            .unit(
-                2,
-                crate::fixture::ME,
-                UnitKind::Archer,
-                crate::fixture::off(6, 7),
-            )
-            .unit(
-                3,
-                crate::fixture::ENEMY,
-                UnitKind::Spearman,
-                crate::fixture::off(8, 6),
-            )
+        let mut v = ViewBuilder::new(22, 14)
+            .faction(Faction::Rome)
+            .city(1, ME, off(3, 6), 3)
+            .city(2, ENEMY, off(10, 6), 3)
+            .unit(1, ME, UnitKind::Spearman, off(7, 6))
+            .unit(2, ME, UnitKind::Archer, off(6, 7))
+            .unit(3, ENEMY, UnitKind::Spearman, off(8, 6))
             .build();
         v.units[0].level = 1;
         v.units[2].hp = 35;
 
-        let site = crate::fixture::off(5, 6);
+        let site = off(5, 6);
         let march_order = Order::MoveUnit {
             unit: UnitId(1),
             to: site,
         };
         let scripted = vec![march_order.clone(), Order::SkipUnit { unit: UnitId(2) }];
-        let mut brain = ScriptedBrain::with_difficulty(
-            legatum_core::Faction::Rome,
-            7,
-            crate::fixture::ME,
-            AiDifficulty::Hard,
-        );
+        let mut brain = ScriptedBrain::with_difficulty(Faction::Rome, 7, ME, AiDifficulty::Hard);
         brain.campaigns.rome_found_sites.insert(UnitId(1), site);
         brain.rome_founders_now.insert(UnitId(1));
         let cfg = SearchConfig::experimental_full();
@@ -2401,7 +2397,7 @@ mod tests {
         // reassignable even when `rome_founders_now` is set.
         let other_move = Order::MoveUnit {
             unit: UnitId(1),
-            to: crate::fixture::off(6, 6),
+            to: off(6, 6),
         };
         let scripted_other = vec![other_move.clone(), Order::SkipUnit { unit: UnitId(2) }];
         let (out_other, _) = choose(&brain, &cfg, &v, scripted_other);
@@ -2422,31 +2418,16 @@ mod tests {
         brain.rome_founders_now.insert(UnitId(1));
 
         // At 4 cities, the founder is not fixed and joint_tactics may divert it into the kill.
-        let mut v4 = crate::fixture::ViewBuilder::new(22, 14)
-            .faction(legatum_core::Faction::Rome)
-            .city(1, crate::fixture::ME, crate::fixture::off(2, 2), 3)
-            .city(3, crate::fixture::ME, crate::fixture::off(2, 6), 3)
-            .city(4, crate::fixture::ME, crate::fixture::off(2, 10), 3)
-            .city(5, crate::fixture::ME, crate::fixture::off(16, 2), 3)
-            .city(2, crate::fixture::ENEMY, crate::fixture::off(10, 6), 3)
-            .unit(
-                1,
-                crate::fixture::ME,
-                UnitKind::Spearman,
-                crate::fixture::off(7, 6),
-            )
-            .unit(
-                2,
-                crate::fixture::ME,
-                UnitKind::Archer,
-                crate::fixture::off(6, 7),
-            )
-            .unit(
-                3,
-                crate::fixture::ENEMY,
-                UnitKind::Spearman,
-                crate::fixture::off(8, 6),
-            )
+        let mut v4 = ViewBuilder::new(22, 14)
+            .faction(Faction::Rome)
+            .city(1, ME, off(2, 2), 3)
+            .city(3, ME, off(2, 6), 3)
+            .city(4, ME, off(2, 10), 3)
+            .city(5, ME, off(16, 2), 3)
+            .city(2, ENEMY, off(10, 6), 3)
+            .unit(1, ME, UnitKind::Spearman, off(7, 6))
+            .unit(2, ME, UnitKind::Archer, off(6, 7))
+            .unit(3, ENEMY, UnitKind::Spearman, off(8, 6))
             .build();
         v4.units[0].level = 1;
         v4.units[2].hp = 35;
@@ -2454,6 +2435,160 @@ mod tests {
         assert!(
             !out_late.contains(&march_order),
             "At 4+ cities, joint_tactics should remain free to divert the veteran into a favorable kill: {out_late:?}"
+        );
+    }
+
+    #[test]
+    fn unit_portfolio_uses_unit_step_cost_for_inca_and_ordinary_factions() {
+        let (start, mid, hills, city) = (
+            Hex::new(5, 6),
+            Hex::new(6, 6),
+            Hex::new(7, 6),
+            Hex::new(8, 6),
+        );
+        let advance = |faction: Faction| {
+            let mut v = ViewBuilder::new(20, 14)
+                .faction(faction)
+                .city(2, ENEMY, city, 3)
+                .unit(1, ME, UnitKind::Spearman, start)
+                .terrain(hills, Terrain::Hills)
+                .build();
+            v.diplomacy.legacy = true;
+            let theater = Theater {
+                kind: TheaterKind::Attack,
+                center: city,
+                city: Some(CityId(2)),
+                enemy: ENEMY,
+                units: vec![UnitId(1)],
+            };
+            let arena = Arena::from_view(&v, &theater, 1);
+            let av = legatum_core::player_view(&arena.state, ME);
+            let pres = PreservationWeights::from_decisions(&crate::DecisionParams::default());
+            let skip = Order::SkipUnit { unit: UnitId(1) };
+            unit_portfolio(&arena, &av, &v, UnitId(1), &theater, &skip, false, pres)
+                .into_iter()
+                .map(|o| arena.order_out(&o))
+                .collect::<Vec<_>>()
+        };
+        let inca = advance(Faction::Inca);
+        assert!(
+            inca.contains(&Order::MoveUnit {
+                unit: UnitId(1),
+                to: hills
+            }),
+            "Inca: {inca:?}"
+        );
+        let ger = advance(Faction::Germany);
+        assert!(
+            ger.contains(&Order::MoveUnit {
+                unit: UnitId(1),
+                to: mid
+            }),
+            "Germany: {ger:?}"
+        );
+        assert!(
+            !ger.contains(&Order::MoveUnit {
+                unit: UnitId(1),
+                to: hills
+            }),
+            "Germany: {ger:?}"
+        );
+    }
+
+    #[test]
+    fn stage2_continues_past_pinned_garrison_to_improve_later_units() {
+        let (city, foe_pos) = (Hex::new(6, 6), Hex::new(7, 6));
+        let mut v = ViewBuilder::new(20, 14)
+            .faction(Faction::India)
+            .city(1, ME, city, 3)
+            .unit(1, ME, UnitKind::Spearman, city)
+            .unit(2, ME, UnitKind::Spearman, Hex::new(5, 6))
+            .unit(3, ME, UnitKind::Horseman, Hex::new(5, 7))
+            .unit(10, ENEMY, UnitKind::Archer, foe_pos)
+            .build();
+        v.diplomacy.legacy = true;
+        let brain = ScriptedBrain::with_difficulty(Faction::India, 7, ME, AiDifficulty::Hard);
+        let cfg = SearchConfig::experimental_tactics();
+        let scripted = vec![
+            Order::SkipUnit { unit: UnitId(1) },
+            Order::SkipUnit { unit: UnitId(2) },
+            Order::SkipUnit { unit: UnitId(3) },
+        ];
+        let (out, _) = choose(&brain, &cfg, &v, scripted);
+        assert!(
+            out.contains(&Order::MoveUnit {
+                unit: UnitId(3),
+                to: foe_pos
+            }),
+            "expected Stage 2 to continue past pinned garrison and engage: {out:?}"
+        );
+    }
+
+    #[test]
+    fn score_arena_rewards_celtic_non_capital_sack_above_chip_damage() {
+        let setup = legatum_core::GameSetup::standard(
+            1,
+            [legatum_core::Faction::Celts, legatum_core::Faction::Athens],
+        );
+        let mut start = legatum_core::new_game(&setup);
+        let me = PlayerId(0);
+        let foe_city_id = start
+            .cities
+            .values()
+            .find(|c| c.owner == PlayerId(1))
+            .expect("enemy city")
+            .id;
+        // Make the synthetic target a non-capital city so Celts actually sacks (removes) it.
+        start.cities.get_mut(&foe_city_id).unwrap().original_capital = false;
+        assert!(!start.cities[&foe_city_id].original_capital);
+        let center = start.cities[&foe_city_id].pos;
+        let theater = Theater {
+            kind: TheaterKind::Attack,
+            center,
+            city: Some(foe_city_id),
+            enemy: PlayerId(1),
+            units: Vec::new(),
+        };
+        let mut chipped = start.clone();
+        chipped.cities.get_mut(&foe_city_id).unwrap().hp = 1;
+        let mut sacked = start.clone();
+        sacked.cities.remove(&foe_city_id);
+
+        let pres = PreservationWeights::from_decisions(&crate::DecisionParams::default());
+        // Compare with equal timing (decided_turn = None) so the delta comes purely from sack scoring.
+        let chip_score = score_arena(&start, &chipped, me, &theater, center, None, None, pres);
+        let sack_score = score_arena(&start, &sacked, me, &theater, center, None, None, pres);
+        assert!(
+            sack_score >= chip_score + 400,
+            "Celtic non-capital sack ({sack_score}) must score far above chip damage ({chip_score})"
+        );
+        // Disabling `celt_sack_score` restores legacy chip scoring.
+        let off_d = crate::DecisionParams {
+            celt_sack_score: 0,
+            ..Default::default()
+        };
+        let pres_off = PreservationWeights::from_decisions(&off_d);
+        let sack_off = score_arena(&start, &sacked, me, &theater, center, None, None, pres_off);
+        assert!(
+            sack_off <= chip_score + 1,
+            "Disabling celt_sack_score ({sack_off}) with celt_sack_target=1 must restore legacy chip scoring ({chip_score})"
+        );
+
+        // Keeping a captured original capital must still score higher than sacking a non-capital.
+        let mut cap_start = start.clone();
+        cap_start
+            .cities
+            .get_mut(&foe_city_id)
+            .unwrap()
+            .original_capital = true;
+        let mut cap_kept = cap_start.clone();
+        cap_kept.cities.get_mut(&foe_city_id).unwrap().owner = me;
+        let cap_score = score_arena(
+            &cap_start, &cap_kept, me, &theater, center, None, None, pres,
+        );
+        assert!(
+            cap_score > sack_score,
+            "Keeping a captured original capital ({cap_score}) must score higher than sacking a non-capital ({sack_score})"
         );
     }
 }

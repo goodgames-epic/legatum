@@ -286,7 +286,7 @@ fn mita_production_bonus_free_upgrades_and_army_food_upkeep() {
         y1_after
             .sources
             .iter()
-            .any(|src| src.label == "Mit'a army upkeep (-5 Food)" && src.yields.food == -5),
+            .any(|src| src.label == "Mit'a army upkeep (−5 Food)" && src.yields.food == -5),
         "expected army food upkeep line: {:?}",
         y1_after.sources
     );
@@ -757,7 +757,7 @@ fn inca_free_upgrade_requires_own_city() {
     let outside = legatum_core::game::spawn_unit(&mut s, P0, UnitKind::Archer, owned_outside);
     let err = rules::units::check_upgrade(&s, P0, outside, 0).unwrap_err();
     assert!(
-        err.contains("own city"),
+        err.contains("own cities"),
         "expected own-city blocker for Inca upgrade, got: {err}"
     );
     let view_out = player_view(&s, P0);

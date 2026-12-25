@@ -18,10 +18,7 @@ impl Planner<'_> {
     ///
     /// The running campaign's city first, then a storm over a siege, then the best value.
     pub(super) fn siege_stance_cities(&mut self, army: &[&UnitView]) {
-        if self.decisions.siege_stance == 0
-            || self.difficulty != AiDifficulty::Hard
-            || self.takes_no_cities()
-        {
+        if self.decisions.siege_stance == 0 || self.difficulty != AiDifficulty::Hard {
             return;
         }
         let v = self.view();
@@ -64,10 +61,7 @@ impl Planner<'_> {
             _ => None,
         };
         for c in self.ctx.enemy_cities.iter().copied() {
-            if self.decisions.stance_plan_war > 0
-                && Some(c.id) != target
-                && plan_enemy != Some(v.team_of(c.owner))
-            {
+            if Some(c.id) != target && plan_enemy != Some(v.team_of(c.owner)) {
                 continue;
             }
             if !c.visible
@@ -203,7 +197,7 @@ impl Planner<'_> {
             if shooter
                 && u.pos.distance(city) <= u.range
                 && self.ranged_unit_clear(u, u.pos, city)
-                && forecast_attack_mode(&av, u.id, city, AttackMode::Ranged).is_some()
+                && forecast_attack_mode_quiet(&av, u.id, city, AttackMode::Ranged).is_some()
             {
                 self.mil_dest.insert(u.pos);
                 self.unit_order(
@@ -253,21 +247,20 @@ impl Planner<'_> {
         }
         let ground: i32 = ids
             .iter()
-            .filter_map(|id| forecast_attack_mode(&av, *id, city.pos, AttackMode::Ranged))
+            .filter_map(|id| forecast_attack_mode_quiet(&av, *id, city.pos, AttackMode::Ranged))
             .map(|f| f.expected_damage_to_defender)
             .sum();
         let air: i32 = v
             .aircraft
             .iter()
             .filter(|a| a.owner == v.me)
-            .filter(|a| !data::is_fighter(a.kind) || self.decisions.fighter_strike != 0)
             .filter(|a| {
                 v.cities
                     .iter()
                     .find(|b| b.id == a.city)
                     .is_some_and(|b| b.pos.distance(city.pos) <= data::unit_stats(a.kind).range)
             })
-            .filter_map(|a| forecast_attack_mode(&av, a.id, city.pos, AttackMode::Ranged))
+            .filter_map(|a| forecast_attack_mode_quiet(&av, a.id, city.pos, AttackMode::Ranged))
             .map(|f| f.expected_damage_to_defender)
             .sum();
         ground + air

@@ -1,6 +1,6 @@
 // What a city's aircraft cover, drawn on the map while the city is selected (user, 2026-10-17: "show the
-// Fighter's 4-tile and the Bomber's 5-tile range as a ring"). Each range is a ring around the city with
-// its own line style and a small label, so no ring is an unexplained mark; while an aircraft's strike or
+// Fighter's 4-tile and the Bomber's 5-tile range as a ring"; distances now come from the rules). Each range is a
+// ring around the city with its own line style and a small label, so no ring is an unexplained mark; while an aircraft's strike or
 // rebase picker is open its candidates are ringed too, and a click on one picks it.
 import type { AirPick, Hex, UnitKind } from '../types';
 import { guardRange, hasUnlimitedAirRange, isFighter, strikeRange } from '../airText';
@@ -13,8 +13,8 @@ import type { Rect } from './compass';
 export interface AirRing {
   radius: number;
   label: string;
-  /** Strike rings are solid or dotted; a Fighter's guard ring is dashed. */
-  line: 'solid' | 'dotted' | 'dashed';
+  /** A Bomber's strike ring is solid; a Fighter's guard and strike ring is dashed. */
+  line: 'solid' | 'dashed';
 }
 
 export interface AirOverlay {
@@ -34,14 +34,15 @@ export function airRings(kinds: UnitKind[]): AirRing[] {
   for (const kind of ['Bomber', 'JetBomber', 'StealthBomber', 'Fighter', 'JetFighter', 'StealthFighter', 'Biplane'] as const) {
     if (!kinds.includes(kind)) continue;
     const name = UNIT_NAME[kind];
-    if (isFighter(kind)) rings.push({ radius: guardRange(kind), label: `${name} guards ${guardRange(kind)} tiles`, line: 'dashed' });
-    if (!hasUnlimitedAirRange(kind)) rings.push({ radius: strikeRange(kind), label: `${name} strikes ${strikeRange(kind)} tiles`, line: isFighter(kind) ? 'dotted' : 'solid' });
+    // A Fighter guards as far as it strikes (rules 164), so one ring shows both.
+    if (isFighter(kind)) rings.push({ radius: guardRange(kind), label: `${name} guards and strikes ${guardRange(kind)} tiles`, line: 'dashed' });
+    else if (!hasUnlimitedAirRange(kind)) rings.push({ radius: strikeRange(kind), label: `${name} strikes ${strikeRange(kind)} tiles`, line: 'solid' });
   }
   return rings.sort((a, b) => b.radius - a.radius);
 }
 
 /** The ring lines (world coordinates, under units): each range's outer edge on the map. */
-/** The guard ring is drawn in a neutral ink, so defence and offence never share a colour. */
+/** A Fighter's ring is drawn in a neutral ink, apart from a Bomber's. */
 const GUARD_INK = '#5b503f';
 
 export function drawAirRings(ctx: CanvasRenderingContext2D, ov: AirOverlay, W: number, H: number, color: string, px: number) {
@@ -52,7 +53,7 @@ export function drawAirRings(ctx: CanvasRenderingContext2D, ov: AirOverlay, W: n
     const tiles = within(ov.center, ring.radius).map((h) => tileIndex(h, W, H)).filter((i) => i >= 0);
     const inside = new Set(tiles);
     const lines = boundary(tiles, (i) => inside.has(i), W, H);
-    const dash = ring.line === 'dashed' ? [7 * px, 5 * px] : ring.line === 'dotted' ? [1.5 * px, 4 * px] : [];
+    const dash = ring.line === 'dashed' ? [7 * px, 5 * px] : [];
     const passes: [number, string, number[]][] = [[5, 'rgba(255,250,240,0.55)', []], [2.6, rgba(ring.line === 'dashed' ? GUARD_INK : color, 0.95), dash]];
     for (const [width, stroke, d] of passes) {
       ctx.beginPath();
@@ -118,13 +119,14 @@ export function airLabelLayout(ov: AirOverlay, toScreen: (x: number, y: number) 
   return placed;
 }
 
-/** The ring labels, in screen space: a small vellum plate with ink text and the ring colour's rim. */
-export function drawAirLabels(ctx: CanvasRenderingContext2D, ov: AirOverlay, toScreen: (x: number, y: number) => { x: number; y: number }, color: string, font: string, bounds: { w: number; h: number }, avoid: readonly Rect[] = []) {
+/** The ring labels, in screen space: a small vellum plate with ink text and the ring colour's rim. Returns the plates, which the compass keeps clear of. */
+export function drawAirLabels(ctx: CanvasRenderingContext2D, ov: AirOverlay, toScreen: (x: number, y: number) => { x: number; y: number }, color: string, font: string, bounds: { w: number; h: number }, avoid: readonly Rect[] = []): Rect[] {
   ctx.save();
   ctx.font = `700 11px ${font}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  for (const { ring, x, y, w } of airLabelLayout(ov, toScreen, (label) => ctx.measureText(label).width, bounds, avoid)) {
+  const placed = airLabelLayout(ov, toScreen, (label) => ctx.measureText(label).width, bounds, avoid);
+  for (const { ring, x, y, w } of placed) {
     ctx.fillStyle = 'rgba(247,241,227,0.94)';
     ctx.strokeStyle = rgba(ring.line === 'dashed' ? GUARD_INK : color, 0.95);
     ctx.lineWidth = 1.5;
@@ -136,6 +138,7 @@ export function drawAirLabels(ctx: CanvasRenderingContext2D, ov: AirOverlay, toS
     ctx.fillText(ring.label, x, y + 0.5);
   }
   ctx.restore();
+  return placed.map(({ x, y, w }) => ({ x: x - w / 2, y: y - 9, w, h: 18 }));
 }
 
 /** The picker's candidates (world coordinates): each is ringed; the hovered or focused one is heavy and washed. */

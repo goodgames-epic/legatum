@@ -1,7 +1,7 @@
 //! A funded, local campaign for shipped Hard. All evidence comes from PlayerView.
 //! Observed troop positions and city damage provide continuity without hidden state.
 use crate::{analysis::threat_power, scripted::Planner};
-use legatum_core::{Faction, Order, TeamId, UnitKind, path::find_path, view::CityView};
+use legatum_core::{Faction, Order, TeamId, UnitKind, path::find_path_by_index, view::CityView};
 
 impl Planner<'_> {
     pub(crate) fn conquest_city(&self) -> Option<&CityView> {
@@ -82,6 +82,7 @@ impl Planner<'_> {
         }
         // find_path reads only the map's geometry; costs come from the closure.
         let map = self.movement_map();
+        let entry = v.entry_table(v.me, legatum_core::UnitKind::Spearman);
         let front = self.active_front();
         let strike_radius = self.decisions.lone_city_strike_radius;
         let nearby_open_byzantium = self.decisions.lone_city_strike > 0
@@ -143,10 +144,10 @@ impl Planner<'_> {
                 continue;
             }
             // Only this prospective enemy's borders open; third parties and fog remain real.
-            let path = find_path(map, home.pos, c.pos, |h| {
-                let tile = v.tile(h)?;
+            let path = find_path_by_index(map, home.pos, c.pos, |_, bi| {
+                let tile = &v.tiles[bi];
                 (tile.explored
-                    && (v.passage_allowed(v.me, legatum_core::UnitKind::Spearman, tile.owner)
+                    && (entry.can_enter(v, tile.owner)
                         || tile.owner.is_some_and(|p| v.same_team(p, c.owner))))
                 .then(|| tile.move_cost())
                 .flatten()
@@ -187,7 +188,7 @@ impl Planner<'_> {
             } else {
                 (0, 0)
             };
-            let celt_sack = self.faction == Faction::Celts && self.decisions.celt_sack_target > 0;
+            let celt_sack = self.faction == Faction::Celts;
             let sack_div = if celt_sack { 2 } else { 4 };
             let wounded = if c.visible && c.hp < c.max_hp {
                 self.decisions.conquest_wounded_bonus
@@ -278,7 +279,6 @@ impl Planner<'_> {
     fn conquest_min_cities(&self) -> i32 {
         let needed = self.decisions.conquest_min_cities;
         if self.faction == Faction::Rome
-            && self.decisions.roman_founders > 0
             && self.decisions.roman_early_war > 0
             && (!self.ctx.own_units.iter().any(|u| {
                 u.level >= 1
@@ -361,7 +361,7 @@ impl Planner<'_> {
                 .iter()
                 .any(|c| !c.owner.is_barbarian() && near_home(c.pos))
             || self.ctx.own_cities.iter().any(|home| {
-                home.pos.within(6).into_iter().any(|h| {
+                home.pos.within_iter(6).any(|h| {
                     v.tile(h).is_some_and(|t| {
                         t.explored
                             && t.owner
@@ -830,7 +830,6 @@ mod tests {
             let mut p = hard(v);
             p.decisions = crate::DecisionParams::builtin_for(Faction::Rome);
             p.decisions.conquest_min_cities = 2;
-            p.decisions.roman_founders = 1;
             p.decisions.roman_early_war = early_war;
             p.decisions.roman_finish_siege = 1;
             if campaign {

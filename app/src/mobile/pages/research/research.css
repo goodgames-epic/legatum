@@ -8,6 +8,8 @@
 .m-rp-nav { flex: none; height: 52px; display: flex; align-items: center; gap: 6px; padding: 0 12px 0 4px; }
 .m-rp-back { width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: var(--ink); display: grid; place-items: center; padding: 0; cursor: pointer; }
 .m-rp-nav h1 { flex: 1 1 auto; min-width: 0; margin: 0; font: 600 26px/1 var(--display); white-space: nowrap; }
+/* "Switzerland's research", for someone only watching, takes two lines beside the counts. */
+.m-rp-nav h1.whose { font-size: 19px; white-space: normal; }
 :root:root .m-rp-side { display: inline-flex; align-items: center; gap: 4px; flex: none; min-height: 44px; font-size: 13px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
 .m-rp-side b { color: var(--ink); font-weight: 700; }
 .m-rp-struck { text-decoration: line-through; text-decoration-thickness: 1.5px; }
@@ -37,6 +39,11 @@
 /* (as specific as the base rule above) */
 :root:root .m-rp-now-card.empty { border-style: dashed; border-color: var(--rule-2); background: none; cursor: default; }
 .m-rp-now-card .m-tc-text b { font-size: 21px; }
+/* Clear goal takes its own row, so the goal's name is never cut short. */
+.m-rp-now-card:has(.m-rp-clear) { flex-wrap: wrap; }
+.m-rp-now-card:has(.m-rp-clear) .m-tc-text { flex-basis: 0; }
+.m-rp-now-card:has(.m-rp-clear) .m-tc-text b { white-space: normal; }
+.m-rp-clear { flex: 1 0 100%; }
 .m-rp-meter { display: block; height: 6px; margin: 4px 0 3px; border-radius: 3px; background: var(--panel-3); overflow: hidden; }
 .m-rp-meter i { display: block; height: 100%; background: var(--y-science); }
 
@@ -93,7 +100,7 @@
 @container (max-width: 340px) {
   .m-rp-body { padding: 0 12px 16px; }
   .m-rp-dock { padding-inline: 12px; }
-  .m-rp-nav h1 { font-size: 23px; }
+  .m-rp-nav h1:not(.whose) { font-size: 23px; }
   .m-rp-wide { display: none; }
   .m-rp-dock .m-btn { min-width: 96px; }
 }

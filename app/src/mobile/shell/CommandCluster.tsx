@@ -1,11 +1,13 @@
 // The thumb zone when nothing is selected: the turn medallion (what still needs you) and one plaque that walks to
 // the next decision and becomes End turn only when nothing is left (02-spec.md, section 5).
+import { connectionWord, turnHeld } from '../../connectionWords';
 import { goalShortName, nextWords } from '../../decisionWords';
+import { endTurn } from '../../gameOutcome';
 import { feel } from '../../feel';
 import { canResolveToEnd, isSeatEliminated, useGame } from '../../store';
 import { nextStep, pendingDecisions } from '../../turnFlow';
 import { readyAndPass, requestReady } from '../../turnReady';
-import { Icon } from '../../ui/index';
+import { Glyph } from '../../ui/glyph';
 import { useCityAlarms } from '../../ui/useCityAlarms';
 import { PerspectiveMedallion } from './PlaybackBar';
 
@@ -48,6 +50,8 @@ export function CommandCluster({ onOpenTurn }: { onOpenTurn: () => void }) {
     plaque = <button type="button" className="m-fl m-next plain" disabled={!canAdvance || busy || disconnected || ready || resolvingToEnd} onClick={readyAndPass}>
       <span><small>Observing</small><b>{canAdvance ? ready ? 'Waiting…' : 'End turn' : 'Watching'}</b></span>
     </button>;
+  } else if (net && turnHeld(net, !!next && !ready)) {
+    plaque = <button type="button" className="m-fl m-next plain quiet" disabled><span><b>{connectionWord(net)}</b></span></button>;
   } else if (ready) {
     plaque = <button type="button" className="m-fl m-next plain quiet" disabled={busy} onClick={() => requestReady(seat)}>
       <span><small>{waitingOn ? `Waiting for ${waitingOn} ${waitingOn === 1 ? 'player' : 'players'}` : 'Resolving…'}</small><b>Keep planning</b></span>
@@ -56,19 +60,19 @@ export function CommandCluster({ onOpenTurn }: { onOpenTurn: () => void }) {
     const w = nextWords(view, next, next.kind === 'siege' ? alarms.find((a) => a.cityId === next.id)?.forecast.short : undefined);
     // A faction act by its name alone: "Enact Scorched Earth" was cut at 320 (#2131).
     if (next.kind === 'goal') w.what = goalShortName(next.action);
-    plaque = <button type="button" className="m-fl m-next" data-advisor-target="turn-next" aria-label={`Next decision: ${w.what}`} disabled={busy || disconnected}
+    plaque = <button type="button" className="m-fl m-next" data-advisor-target="turn-next" aria-label={`Next decision: ${w.what}`} disabled={busy}
       onClick={() => { useGame.getState().nextDecision(wrap); feel.select(); }}>
-      {w.art ? <img src={w.art} alt="" width={44} height={44} draggable={false} /> : <span className="m-next-art"><Icon name={w.icon ?? 'mark-move'} size={22} /></span>}
+      {w.art ? <img src={w.art} alt="" width={44} height={44} draggable={false} /> : <span className="m-next-art"><Glyph name={w.icon ?? 'mark-move'} size={22} /></span>}
       <span><small>{w.kicker}</small><b>{w.what}</b></span>
     </button>;
   } else {
-    plaque = <button type="button" className="m-fl m-next plain" data-advisor-target="turn-end" disabled={busy || disconnected || resolvingToEnd} onClick={readyAndPass}>
+    plaque = <button type="button" className="m-fl m-next plain" data-advisor-target="turn-end" disabled={busy || resolvingToEnd} onClick={readyAndPass}>
       <span><small>{solo ? 'Nothing left to do' : 'End planning'}</small><b>{solo ? 'End turn' : 'Ready'}</b></span>
     </button>;
   }
   return <div data-overlay-slot="turn-dock" data-pending-decisions={decisions.length} style={{ display: 'contents' }}>
-    <button type="button" className="m-fl m-turn" aria-label={`This Turn: turn ${view.turn}${decisions.length ? `, ${decisions.length} still need you` : ''}`} aria-haspopup="dialog" onClick={() => { onOpenTurn(); feel.select(); }}>
-      <span><small>{clock ? <span role="timer">{clock}</span> : 'Turn'}</small><b data-testid="turn-number">{view.turn}</b></span>
+    <button type="button" className="m-fl m-turn" aria-label={`This Turn: turn ${endTurn(view)}${decisions.length ? `, ${decisions.length} still need you` : ''}`} aria-haspopup="dialog" onClick={() => { onOpenTurn(); feel.select(); }}>
+      <span><small>{clock ? <span role="timer">{clock}</span> : 'Turn'}</small><b data-testid="turn-number">{endTurn(view)}</b></span>
       {decisions.length > 0 && !ready && <i className="m-badge alert" aria-hidden="true">{decisions.length}</i>}
     </button>
     {plaque}

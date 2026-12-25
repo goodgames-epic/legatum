@@ -133,7 +133,7 @@ pub struct Tuning {
 pub enum DuelOpponent {
     /// A full-game opening policy on Hard.
     Opening(legatum_ai::openings::Opening),
-    /// The human-playbook proxy of this version (5, 6, 7, 8 Sparta or 9 Mongols),
+    /// The human-playbook proxy of this version (6, 7, 8 Sparta or 9 Mongols),
     /// playing from its own view only.
     Proxy(u32),
 }
@@ -142,12 +142,11 @@ impl std::str::FromStr for DuelOpponent {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         match s.to_ascii_lowercase().strip_prefix("proxy") {
-            Some("5") => Ok(Self::Proxy(5)),
             Some("6") => Ok(Self::Proxy(6)),
             Some("7") => Ok(Self::Proxy(7)),
             Some("8o") => Ok(Self::Proxy(8)),
             Some("8g") => Ok(Self::Proxy(9)),
-            Some(_) => Err("choose proxy5, proxy6, proxy7, proxy8o or proxy8g".into()),
+            Some(_) => Err("choose proxy6, proxy7, proxy8o or proxy8g".into()),
             None => s.parse().map(Self::Opening),
         }
     }
@@ -441,11 +440,7 @@ fn play_with_brains(
     }
     let brain_kind = |p: legatum_core::PlayerId| {
         if proxy.is_some_and(|(seat, _, _)| seat == p.0) {
-            if proxy.is_some_and(|(_, version, _)| version == 2) {
-                BrainKind::ProxyV2
-            } else {
-                BrainKind::Proxy
-            }
+            BrainKind::Proxy
         } else {
             mode.brain_for(p)
         }
@@ -457,7 +452,7 @@ fn play_with_brains(
     };
     let mut s = Session::new(setup, brain_kind);
     let custom = decision_trace.is_some()
-        || proxy.is_some_and(|(_, version, opening)| matches!(version, 5..=9) || opening.is_some())
+        || proxy.is_some_and(|(_, version, opening)| matches!(version, 6..=9) || opening.is_some())
         || openings.enabled()
         || strategies.iter().any(Option::is_some)
         || search.iter().any(Option::is_some)
@@ -503,17 +498,21 @@ fn play_with_brains(
                     (Some(strategy), _) => Box::new(ScriptedBrain::with_strategy(
                         p.faction, seed, p.id, strategy,
                     )),
-                    (None, Some(params)) => Box::new(ScriptedBrain::with_params(
-                        p.faction,
-                        seed,
-                        p.id,
-                        setup
-                            .players
-                            .get(p.id.0 as usize)
-                            .map(|x| x.difficulty)
-                            .unwrap_or_default(),
-                        params,
-                    )),
+                    // As for seats without a file, these keep the scripted Hard as their base.
+                    (None, Some(params))
+                        if openings.legacy_hard[p.id.0 as usize] || openings.league() =>
+                    {
+                        Box::new(ScriptedBrain::with_params(
+                            p.faction,
+                            seed,
+                            p.id,
+                            setup.players[p.id.0 as usize].difficulty,
+                            params,
+                        ))
+                    }
+                    (None, Some(params)) => {
+                        legatum_wasm::session::make_tuned_brain(&s.state, p.id, params)
+                    }
                     (None, None)
                         if brain_kind(p.id) == BrainKind::Scripted
                             && (openings.hard_v2[p.id.0 as usize] || openings.hard_v2_handoff)
@@ -574,9 +573,6 @@ fn play_with_brains(
                     }
                     (None, None) if proxy == Some((p.id.0, 9, None)) => {
                         Box::new(legatum_ai::HumanMongolsBrain::default())
-                    }
-                    (None, None) if proxy == Some((p.id.0, 5, None)) => {
-                        Box::new(legatum_ai::HumanPlaybookBrain::default())
                     }
                     (None, None) => {
                         legatum_wasm::session::make_brain(brain_kind(p.id), &s.state, p.id)
@@ -1654,7 +1650,7 @@ mod tests {
                     rotate: true,
                     difficulty: AiDifficulty::Hard,
                     start: crate::proxy_benchmark::ProxyStart::Peace,
-                    version: legatum_ai::PROXY_VERSION,
+                    version: legatum_ai::PROXY_V7_VERSION,
                     opening: None,
                 });
             }
@@ -1919,10 +1915,10 @@ mod tests {
             Ok(DuelOpponent::Opening(legatum_ai::openings::Opening::Rush))
         );
         assert_eq!("proxy6".parse(), Ok(DuelOpponent::Proxy(6)));
-        assert_eq!("Proxy5".parse(), Ok(DuelOpponent::Proxy(5)));
         assert_eq!("proxy7".parse(), Ok(DuelOpponent::Proxy(7)));
         assert_eq!("proxy8o".parse(), Ok(DuelOpponent::Proxy(8)));
         assert_eq!("proxy8g".parse(), Ok(DuelOpponent::Proxy(9)));
+        assert!("proxy5".parse::<DuelOpponent>().is_err());
         assert!("proxy4".parse::<DuelOpponent>().is_err());
         assert!("nonsense".parse::<DuelOpponent>().is_err());
     }
@@ -2293,7 +2289,14 @@ mod tests {
             serde_json::from_str::<legatum_ai::AiParams>(r#"{"schema":1,"name":"empty"}"#).unwrap(),
         ));
         let builtin = Box::leak(Box::new(legatum_ai::AiParams::builtin()));
-        for difficulty in [AiDifficulty::Easy, AiDifficulty::Normal, AiDifficulty::Hard] {
+        // A params file never changes which AI a seat plays: the shipped Hard, or the plain
+        // scripted one with --legacy-hard.
+        for (difficulty, legacy) in [
+            (AiDifficulty::Easy, false),
+            (AiDifficulty::Normal, false),
+            (AiDifficulty::Hard, false),
+            (AiDifficulty::Hard, true),
+        ] {
             let mut opts = RunOpts {
                 lobby: Default::default(),
                 rule_experiments: Default::default(),
@@ -2312,14 +2315,22 @@ mod tests {
                     ..Tuning::default()
                 },
             };
-            // --ai-params tunes the scripted brain, so Hard compares with pre-v2 Hard.
-            opts.tuning.openings.legacy_hard = [true; 8];
+            opts.tuning.openings.legacy_hard = [legacy; 8];
             let (_, tape) = run_game(0, 720001, &opts);
             let stock = tape.unwrap().to_json();
-            for params in [&*empty, &*builtin] {
-                opts.tuning.params = Some(params);
+            // One file for every seat, a different file for each half, and a file for one half.
+            for (params, opponent) in [
+                (Some(&*empty), None),
+                (Some(&*builtin), Some(&*empty)),
+                (None, Some(&*empty)),
+            ] {
+                opts.tuning.params = params;
+                opts.tuning.opponent = opponent;
                 let (_, tape) = run_game(0, 720001, &opts);
-                assert_eq!(stock, tape.unwrap().to_json(), "{difficulty:?}");
+                assert!(
+                    stock == tape.unwrap().to_json(),
+                    "{difficulty:?}, legacy {legacy}"
+                );
             }
         }
     }
@@ -2550,7 +2561,7 @@ mod tests {
                 rotate: true,
                 difficulty: AiDifficulty::Hard,
                 start: crate::proxy_benchmark::ProxyStart::War,
-                version: legatum_ai::PROXY_VERSION,
+                version: legatum_ai::PROXY_V7_VERSION,
                 opening: None,
             }),
             strategies: [None; 8],

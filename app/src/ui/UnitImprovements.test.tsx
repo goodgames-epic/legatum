@@ -22,8 +22,8 @@ it('shows the queued-spend balance for both land and Siege upgrades', async () =
     const buttons = [...container.querySelectorAll<HTMLButtonElement>('.improve-row button.act')];
     expect(buttons).toHaveLength(2);
     expect(buttons.every((button) => button.disabled)).toBe(true);
-    expect(container.textContent).toContain('Needs 60 Gold (you have 40)');
-    expect(container.textContent).toContain('Needs 50 Gold (you have 30)');
+    expect(container.textContent).toContain('Upgrade needs 60 Gold (you have 40)');
+    expect(container.textContent).toContain('Siege needs 50 Gold (you have 30)');
   } finally {
     act(() => root.unmount());
     container.remove();
@@ -63,8 +63,8 @@ it('requires an own city for Inca Mit’a upgrades and allows them inside the ci
   unit.pos = outsidePos;
   unit.upgrade_cost = null;
   const outside = upgradeCheck(unit, view, 0);
-  expect(outside?.blocker).toBe('Inca units must stand in an own city to upgrade.');
-  expect(outside?.needs.find((n) => n.label === 'in an own city')?.met).toBe(false);
+  expect(outside?.blocker).toBe('Units upgrade only in your own cities');
+  expect(outside?.needs.find((n) => n.label === 'in your own city')?.met).toBe(false);
 
   // Standing inside an own city: free upgrade is unblocked.
   unit.pos = { ...city.pos };
@@ -72,7 +72,7 @@ it('requires an own city for Inca Mit’a upgrades and allows them inside the ci
   const inside = upgradeCheck(unit, view, 0);
   expect(inside?.blocker).toBeNull();
   expect(inside?.cost).toBe(0);
-  expect(inside?.needs.find((n) => n.label === 'in an own city')?.met).toBe(true);
+  expect(inside?.needs.find((n) => n.label === 'in your own city')?.met).toBe(true);
 
   // When inca_mita is ablated, ordinary territory check applies on the owned non-city tile.
   view.rule_experiments = { faction_rules_off: ['inca_mita'] };

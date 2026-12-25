@@ -5,6 +5,7 @@
 use crate::data;
 use crate::economy;
 use crate::eras;
+use crate::kind_set::KindSet;
 use crate::orders::Order;
 use crate::rules::test_support::{city, game, hex, orders, resolve_units, unit};
 use crate::*;
@@ -185,13 +186,13 @@ fn the_modern_units_stand_about_a_fifth_above_the_world_war_ones() {
     );
     assert_eq!(s(U::JetFighter).strength, 84);
     assert_eq!(s(U::JetFighter).ranged, 84);
-    assert_eq!(s(U::JetBomber).ranged, 92);
+    // Bomber strikes follow their own rule (`bomber_veteran_tests`), not the fifth.
+    assert_eq!(s(U::JetBomber).ranged, 82);
     for (modern, old) in [
         (U::MechanisedInfantry, U::Infantry),
         (U::MainBattleTank, U::Tank),
         (U::RocketArtillery, U::Artillery),
         (U::JetFighter, U::Fighter),
-        (U::JetBomber, U::Bomber),
     ] {
         let power = |k: U| s(k).strength.max(s(k).ranged);
         let percent = power(modern) * 100 / power(old);
@@ -233,7 +234,7 @@ fn jets_reach_farther_and_stealth_still_reaches_farther_than_jets() {
     assert!(data::is_bomber(UnitKind::JetBomber) && !data::is_fighter(UnitKind::JetBomber));
     assert_eq!(
         data::fighter_guard_radius(UnitKind::JetFighter),
-        data::FIGHTER_RANGE
+        data::JET_FIGHTER_STRIKE_RANGE
     );
 }
 
@@ -321,7 +322,7 @@ fn the_supermarket_is_the_third_food_building_and_adds_four_food() {
     assert_eq!(supermarket - mill, 4, "the Supermarket's step is +4 Food");
     assert_eq!(
         s.cities[&id].buildings,
-        std::collections::BTreeSet::from([Supermarket]),
+        KindSet::from([Supermarket]),
         "it replaces the Mill in the city's list, as the Mill replaces the Granary"
     );
 }

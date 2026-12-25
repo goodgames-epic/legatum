@@ -1,5 +1,7 @@
 import { BUILDING_NAME, itemName, sameItem, theName } from './data';
-import { empireOfPlayer } from './empires';
+import { pluralName, upperFirst } from './plural';
+import { empireIfMet, empireOfPlayer } from './empires';
+import { withThe } from './resources';
 import type { BuildingKind, CityDetail, CityView, Faction, GreatWorkView, PlayerView } from './types';
 
 /**
@@ -9,8 +11,8 @@ import type { BuildingKind, CityDetail, CityView, Faction, GreatWorkView, Player
  */
 export function wonderLostHeadline(rival: string, building: BuildingKind, city: string, active = true): string {
   return active
-    ? `${rival} completed ${theName(BUILDING_NAME[building])} first: ${city} stopped building it.`
-    : `${rival} completed ${theName(BUILDING_NAME[building])} first, so it was taken out of ${city}'s queue.`;
+    ? `${upperFirst(rival)} completed ${theName(BUILDING_NAME[building])} first: ${city} stopped building it.`
+    : `${upperFirst(rival)} completed ${theName(BUILDING_NAME[building])} first, so it was taken out of ${city}'s queue.`;
 }
 
 /** The refund sentence, or '' when nothing had been put into it. */
@@ -37,11 +39,11 @@ export function blockedQueueHead(detail: CityDetail, faction?: Faction): string 
 }
 
 /** The stopped city's decision: why it has nothing to build, and the choice it wants. */
-export function wonderLostDecision(view: Pick<PlayerView, 'players'>, city: Pick<CityView, 'name'>, detail: CityDetail, faction?: Faction): string | null {
+export function wonderLostDecision(view: Pick<PlayerView, 'players' | 'team' | 'diplomacy'>, city: Pick<CityView, 'name'>, detail: CityDetail, faction?: Faction): string | null {
   const loss = detail.wonder_lost;
   if (!loss) return null;
   const blocked = blockedQueueHead(detail, faction);
-  return `${wonderLostLine(empireOfPlayer(view, loss.winner), loss.building, city.name, loss.production, loss.gold)} Choose what ${city.name} builds next.${blocked ? ` ${blocked}` : ''}`;
+  return `${wonderLostLine(withThe(empireIfMet(view, loss.winner)), loss.building, city.name, loss.production, loss.gold)} Choose what ${city.name} builds next.${blocked ? ` ${blocked}` : ''}`;
 }
 
 /** Turns a rival's public wonder build needs at its public rate, or null when its rate is unknown. */
@@ -77,12 +79,12 @@ export function wonderRaceWarning(view: Pick<PlayerView, 'players' | 'great_work
   const first = rivals[0];
   const wonder = BUILDING_NAME[building];
   const turns = (n: number) => `${n} turn${n === 1 ? '' : 's'}`;
-  const others = rivals.length > 1 ? ` ${rivals.slice(1).map((r) => r.name).join(', ')} ${rivals.length > 2 ? 'are' : 'is'} building it too.` : '';
+  const others = rivals.length > 1 ? ` ${rivals.slice(1).map((r) => r.name).join(', ')} ${rivals.length > 2 || pluralName(rivals[1].name) ? 'are' : 'is'} building it too.` : '';
   const own = ownTurns && ownTurns > 0 ? ownTurns : null;
   // Ahead: say so first. Same turn counts as behind, since resolution order decides a tie.
   if (own !== null && first.turns !== null && own < first.turns) {
     return `${cityName} should finish ${theName(wonder)} first (${turns(own)}; ${first.name} about ${turns(first.turns)}).${others}`;
   }
   const pace = first.turns === null ? '' : ` and should finish in about ${turns(first.turns)}`;
-  return `${first.name} is also building ${theName(wonder)}${pace}${own !== null ? `; ${cityName} needs ${own}` : ''}. If ${first.name} finishes first, ${cityName} stops and gets half its Production on it back as Gold.${others}`;
+  return `${first.name} ${pluralName(first.name) ? 'are' : 'is'} also building ${theName(wonder)}${pace}${own !== null ? `; ${cityName} needs ${own}` : ''}. If ${first.name} ${pluralName(first.name) ? 'finish' : 'finishes'} first, ${cityName} stops and gets half its Production on it back as Gold.${others}`;
 }

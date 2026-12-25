@@ -3,7 +3,7 @@
 use legatum_core::view::{AircraftView, CityView};
 use legatum_core::{
     AttackMode, CityId, Hex, Order, PlayerView, ProductionItem, UnitId, UnitKind, data,
-    forecast_attack_mode,
+    forecast_attack_mode_quiet,
 };
 
 fn threatened(view: &PlayerView, target: Hex) -> bool {
@@ -47,7 +47,7 @@ pub(super) fn prize_guard_value(
     let radius = plane
         .and_then(|id| view.aircraft.iter().find(|a| a.id == id).map(|a| a.kind))
         .map(data::fighter_guard_radius)
-        .unwrap_or(data::FIGHTER_RANGE);
+        .unwrap_or(data::fighter_guard_radius(UnitKind::Fighter));
     view.cities
         .iter()
         .filter(|c| c.owner == view.me && (c.is_capital || !c.great_works.is_empty()))
@@ -150,7 +150,7 @@ pub(super) fn guard_value(
             {
                 data::fighter_guard_radius(UnitKind::StealthFighter)
             } else {
-                data::FIGHTER_RANGE
+                data::fighter_guard_radius(UnitKind::Fighter)
             }
         });
     let exposed = |pos| {
@@ -206,7 +206,7 @@ fn strike_value(view: &PlayerView, plane: &AircraftView, base: CityId, avoid: &[
         .chain(cities)
         .filter(|(pos, _, _)| !super::covered(avoid, *pos))
         .filter_map(|(pos, worth, hp)| {
-            forecast_attack_mode(&projected, plane.id, pos, AttackMode::Ranged)
+            forecast_attack_mode_quiet(&projected, plane.id, pos, AttackMode::Ranged)
                 .map(|f| f.expected_damage_to_defender.min(hp.max(0)) * worth / 100)
         })
         .max()

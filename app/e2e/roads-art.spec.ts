@@ -1,29 +1,17 @@
 // Road art review: the Yam Relay Station's roads on a generated map (src/test/roadsFixture.ts), at normal
 // and zoomed-out zoom. ROADS_SHOTS=<dir> picks where the shots go. Shots only.
-import { test as base, expect, type Page } from '@playwright/test';
-import { createServer } from 'vite';
+import type { Page } from '@playwright/test';
+import { expect, test } from './devServer';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { useGame } from '../src/store';
 import { coreFixture } from '../src/test/coreFixture';
 import { roadsFixture } from '../src/test/roadsFixture';
+import { expectGameTurn } from './tour/helpers';
 
 type MapWindow = Window & { legatum: typeof useGame; legatumMap: { camera: { zoom: number }; redraw(): void }; };
 const out = process.env.ROADS_SHOTS ? path.resolve(process.env.ROADS_SHOTS) : path.resolve('test-results/roads-art');
 const [W, H] = (process.env.ROADS_VIEWPORT ?? '390x760').split('x').map(Number);
-
-const test = base.extend<{}, { devURL: string }>({
-  devURL: [async ({}, use) => {
-    const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false } });
-    await server.listen();
-    try {
-      const address = server.httpServer!.address();
-      if (!address || typeof address === 'string') throw new Error('Vite did not bind');
-      await use(`http://127.0.0.1:${address.port}`);
-    } finally { await server.close(); }
-  }, { scope: 'worker' }],
-  baseURL: async ({ devURL }, use) => { await use(devURL); },
-});
 
 async function open(page: Page, f: ReturnType<typeof roadsFixture>) {
   await page.addInitScript(({ game }) => {
@@ -32,7 +20,7 @@ async function open(page: Page, f: ReturnType<typeof roadsFixture>) {
   }, { game: coreFixture(f.fixture) });
   await page.goto('/?client=wasm');
   await page.getByRole('button', { name: /^Continue/ }).click();
-  await expect(page.getByTestId('turn-number')).toHaveText('40');
+  await expectGameTurn(page, 40, 60_000);
   await expect(page.locator('.loading-screen')).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }

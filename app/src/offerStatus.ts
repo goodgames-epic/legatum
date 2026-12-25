@@ -4,12 +4,12 @@
  * why its offers wait, which recent offers were turned down or lapsed, and which queued order a new
  * one would replace (one ordinary order per empire, one reply per call).
  */
+import { replyReason, replyScore } from './diplomaticReplies';
 import type { Event, Order, PeaceProposal, PlayerView, TeamId } from './types';
 import { diplomacySlot, sameDiplomaticAction, treatyLabel } from './diplomacy';
 import { empireTitle } from './empires';
-
-/** "Athens’", "Sparta’s": the possessive of an empire's name. */
-export const possessiveName = (name: string) => `${name}’${name.endsWith('s') ? '' : 's'}`;
+import { possessiveName, upperFirst } from './plural';
+import { withThe } from './resources';
 
 /**
  * An empire the viewer's team hasn't met is hidden in Diplomacy, as in the rivals table: no row, name or
@@ -36,13 +36,13 @@ export function pendingOffer(view: PlayerView, team: TeamId): PeaceProposal | un
 export function pendingOfferReason(view: PlayerView, team: TeamId, phone = false): string | null {
   const p = pendingOffer(view, team);
   if (!p) return null;
-  const them = empireTitle(view, team);
+  const them = withThe(empireTitle(view, team));
   const kind = treatyLabel(p.kind);
   return p.from === view.team
-    ? `Waiting for ${possessiveName(them)} answer to your ${kind} offer, due turn ${p.respond_by}.`
+    ? `Waiting for ${possessiveName(them)} answer to your ${kind} offer, due turn\u00a0${p.respond_by}.`
     // The phone has no Empires list: the offer waits on the empire's own page.
     : phone ? `Answer ${possessiveName(them)} ${kind} offer first.`
-      : `${possessiveName(them)} ${kind} offer waits for your answer under Empires, due turn ${p.respond_by}.`;
+      : `${upperFirst(possessiveName(them))} ${kind} offer waits for your answer under Empires, due turn\u00a0${p.respond_by}.`;
 }
 
 /** Core's reason for an offer blocked by another open offer between the pair. */
@@ -51,11 +51,13 @@ export const OUTSTANDING = 'You already have an open offer with them';
 /** How many turns a turned-down or lapsed offer stays on its empire's row. */
 export const OUTCOME_TURNS = 5;
 
-export interface OfferOutcome { turn: number; text: string; kind: 'rejected' | 'lapsed' | 'ended' }
+export interface OfferOutcome { turn: number; text: string; kind: 'declined' | 'lapsed' | 'ended';
+  /** Why an AI declined an Alliance, in one plain line. */ why?: string | null;
+  /** The score behind that answer, part by part. */ score?: ReturnType<typeof replyScore> }
 
 /**
  * Our recent offers to `team` that ended without a deal, newest first, from the session's turn reports
- * (`reportHistory`, this seat's events): "Rejected your Open Borders offer · turn 5". Each shows for
+ * (`reportHistory`, this seat's events): "Declined your Open Borders offer · turn 5". Each shows for
  * `OUTCOME_TURNS` turns after it, and not once a newer offer of the same kind is open.
  */
 export function recentOfferOutcomes(view: PlayerView, reports: readonly { events: Event[][] }[], seat: number, team: TeamId): OfferOutcome[] {
@@ -67,9 +69,9 @@ export function recentOfferOutcomes(view: PlayerView, reports: readonly { events
     if (p.from !== view.team || p.to !== team || e.effective_turn + OUTCOME_TURNS <= view.turn) continue;
     if (open && open.from === view.team && (open.kind ?? 'Peace') === (p.kind ?? 'Peace')) continue;
     const kind = treatyLabel(p.kind);
-    out.push(e.type === 'ProposalRejected' ? { turn: e.effective_turn, kind: 'rejected', text: `Rejected your ${kind} offer · turn ${e.effective_turn}` }
-      : e.type === 'ProposalExpired' ? { turn: e.effective_turn, kind: 'lapsed', text: `Didn’t answer your ${kind} offer · turn ${e.effective_turn}` }
-      : { turn: e.effective_turn, kind: 'ended', text: `Your ${kind} offer ended: ${e.type === 'ProposalInvalidated' ? e.reason : 'no deal'} · turn ${e.effective_turn}` });
+    out.push(e.type === 'ProposalRejected' ? { turn: e.effective_turn, kind: 'declined', text: `Declined your ${kind} offer · turn\u00a0${e.effective_turn}`, why: replyReason({ proposal: p, accepted: false }), score: replyScore({ proposal: p, accepted: false }) }
+      : e.type === 'ProposalExpired' ? { turn: e.effective_turn, kind: 'lapsed', text: `Didn’t answer your ${kind} offer · turn\u00a0${e.effective_turn}` }
+      : { turn: e.effective_turn, kind: 'ended', text: `Your ${kind} offer ended: ${e.type === 'ProposalInvalidated' ? e.reason : 'no deal'} · turn\u00a0${e.effective_turn}` });
   }
   // One line per offer, newest first (a replayed turn's report replaces its old entry, so none repeats).
   return out.sort((a, b) => b.turn - a.turn);

@@ -19,13 +19,10 @@ for (const size of SIZES) test.describe(`screen tour ${size.name}`, () => {
     state.diplomacy!.next_proposal_id = 1;
     state.diplomacy!.proposals = [{ id: 1, from: 1, to: 0, proposer: 1, kind: 'Alliance', created_turn: 9, respond_by: 12, relation_version: 0 }];
     await loadFixture(page, coreFixture(state), 10);
-    await page.getByRole('button', { name: /Respond to offer/ }).first().click();
+    await page.getByRole('button', { name: /Answer offer/ }).first().click();
     const card = page.locator('.offer-card');
     await expect(card).toBeVisible();
-    for (const label of [/How this offer works/i, /Rules details/i]) {
-      const summary = card.locator('summary', { hasText: label }).first();
-      if (await summary.count()) await summary.click();
-    }
+    await card.locator('summary', { hasText: 'How this offer works' }).click();
     await page.mouse.move(5, size.height / 2);
     const dir = `test-results/diplomacy-text/${size.name}`;
     await mkdir(dir, { recursive: true });

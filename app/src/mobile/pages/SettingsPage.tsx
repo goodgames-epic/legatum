@@ -7,6 +7,7 @@ import { buildTime } from '../../buildTime';
 import { CAMPAIGN_OFFER_AT, useCampaignOffers } from '../../campaigns';
 import { playSound, useCombatFx, useHaptics, useSound, type SoundPrefs } from '../../feel';
 import { hapticsAvailable } from '../../feel/haptics';
+import { settingsSyncLine, shownSync, useUnsyncedGame } from '../../platform/accountFlow';
 import { accountsEnabled, useAccount } from '../../platform/accounts';
 import { fullscreenSupported, installApp, runningInstalled, setFullscreen, useDisplay } from '../../platform/display';
 import { useAdvisor } from '../../ui/advisorModel';
@@ -19,7 +20,7 @@ import { Page, SliderRow, SwitchRow } from '../kit/Page';
 /** In the iPhone app the window is the app: Full screen and Install mean nothing there. */
 const inApp = inNativeApp;
 
-export function SettingsPage({ onClose, onAccount, modal = false }: { onClose: () => void; onAccount?: () => void; modal?: boolean }) {
+export function SettingsPage({ onClose, onAccount }: { onClose: () => void; onAccount?: () => void }) {
   const sound = useSound();
   const update = (p: Partial<SoundPrefs>) => sound.update(p);
   const advisor = useAdvisor();
@@ -33,13 +34,16 @@ export function SettingsPage({ onClose, onAccount, modal = false }: { onClose: (
   const fullscreen = useDisplay((s) => s.fullscreen);
   const canInstall = useDisplay((s) => s.installPrompt !== null) && !runningInstalled() && !inApp();
   const canFullscreen = fullscreenSupported() && !inApp();
-  const { session, syncState } = useAccount();
+  const accountNow = useAccount();
+  const { session } = accountNow;
+  const syncState = shownSync(accountNow);
   const signedIn = !!session;
+  const [unsynced] = useUnsyncedGame();
   // An older "off" switch reads as a slider at zero; moving it up turns that part back on.
   const part = (on: 'sfxOn' | 'musicOn', volume: 'sfx' | 'music') => sound[on] ? Math.round(sound[volume] * 100) : 0;
 
   return (
-    <Page title="Settings" onBack={onClose} backLabel="Close settings" modal={modal} className="m-settings" testid="settings-page">
+    <Page title="Settings" onBack={onClose} backLabel="Close settings" modal className="m-settings" testid="settings-page">
       <h2 className="m-sec">Sound</h2>
       <ul className="m-rows">
         <li><SwitchRow label="Sound" on={!sound.muted} onChange={(on) => update({ muted: !on })} testid="settings-sound" /></li>
@@ -51,7 +55,7 @@ export function SettingsPage({ onClose, onAccount, modal = false }: { onClose: (
 
       <h2 className="m-sec">Play</h2>
       <ul className="m-rows">
-        <li><SwitchRow label="Advisor" sub="One-line tips as you play" on={advisor.enabled} onChange={advisor.setEnabled} testid="settings-advisor" /></li>
+        <li><SwitchRow label="Show the advisor" sub="One-line tips as you play" on={advisor.enabled} onChange={advisor.setEnabled} testid="settings-advisor" /></li>
         {(practised || reset) && <li>
           {reset ? <div className="m-row"><span className="m-row-text"><span className="m-status" role="status">Every step will show again.</span></span></div>
             : <button type="button" className="m-row" onClick={() => { advisor.resetPractice(); setReset(true); }}>
@@ -77,7 +81,7 @@ export function SettingsPage({ onClose, onAccount, modal = false }: { onClose: (
             <span className="m-row-art m-emblem"><LineIcon name="account" /></span>
             <span className="m-row-text">
               <span className="m-row-line"><b>{signedIn ? session.account.email : 'Sign in'}</b></span>
-              <small>{signedIn ? (syncState === 'offline' ? 'Offline' : syncState === 'syncing' ? 'Syncing…' : 'Your games are kept across devices') : 'Keep your games across devices'}</small>
+              <small>{signedIn ? settingsSyncLine(syncState, !!unsynced) : 'Keep your games across devices'}</small>
             </span>
             <Icon name="ui-chevron-down" size={14} className="m-chev" />
           </button></li>

@@ -9,7 +9,7 @@ import { hexEq, tileIndex } from '../hex';
 import { comingTurnMoves, moveBonusSource } from '../path';
 import { cityFireIsLethal, unitCityFireText, upgradeSaves } from '../cityFire';
 import { hasRangedShot } from '../rangedTargets';
-import { canAutoExplore, attacksInMelee, SIEGE_USES_IRON, UNIT_STATS, itemName } from '../data';
+import { canAutoExplore, attacksInMelee, UNIT_STATS, itemName } from '../data';
 import { canUnitFortify, describeOrder, errorsWhere, orderUnit, pendingPromoteOrder, pendingRenameOrder, pendingUnitOrder, sleepOrderText } from '../orders';
 import { healBlocker, healForecast } from '../commands';
 import { playerInk } from '../theme';
@@ -17,14 +17,14 @@ import { placeName } from '../empires';
 import { isExploring } from '../automation';
 import { campaignOf } from '../campaigns';
 import { campaignAction } from './Campaigns';
-import { useUnitCardLeads } from './turnLead';
+import { useConnectionOver, useUnitCardLeads } from './turnLead';
 import { useAdvisor } from './advisorModel';
 import { strengthBonus } from '../promotion';
 import { attackableEnemies } from '../map/unitEra';
 import { foundCityUnitBlocker, isFounderCandidate, isReadyFounder, settlementSite } from '../settlement';
 import { COLONIA_FOUND_LABEL, isColoniaFounder } from '../goalCities';
-import { upgradeCheck } from './UnitImprovements';
-import { pendingSpend, goldOnHand } from './productionPurchases';
+import { siegeBlocker, upgradeCheck } from './UnitImprovements';
+import { pendingSpend } from './productionPurchases';
 import { pendingRetire, retireEntry } from '../goalActions';
 
 /** The unit card's one primary order. The phone's short sheet and the full card both ask this, so they never disagree. */
@@ -58,6 +58,8 @@ function coloniaSiteHere(view: PlayerView, unit: UnitView): boolean {
 export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
   const orders = useGame((s) => s.orders[s.seat]) ?? [];
   const leads = useUnitCardLeads();
+  // The orders that lead whatever else the turn asks (a promotion, a Colonia, a doomed unit's last ones) keep their place but lose the fill.
+  const quiet = useConnectionOver();
   const errors = useGame((s) => s.errors[s.seat]) ?? [];
   const mode = useGame((s) => s.mode);
   const observerActive = useGame(isReadOnlyObserver);
@@ -71,6 +73,7 @@ export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
   const onlyBarbarianStrength = barbarianStrengthKey && strengthTargets.every((u) => isBarbarian(u.owner));
   const unitTile = view.tiles[tileIndex(unit.pos, view.width, view.height)];
   const onWater = unitTile?.terrain === 'Coast';
+  const onHills = unitTile?.terrain === 'Hills';
   const canFortify = canUnitFortify(view, unit);
   const closed = mine && !canEnter(view, unit.kind, unitTile?.owner ?? null);
   const owner = view.players.find((p) => p.id === unit.owner);
@@ -86,7 +89,7 @@ export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
   // An idle unit's strength as the forecast counts it: the core's own loss, off the strength shown.
   const idleLoss = unit.unsupplied ? unit.unsupplied_loss ?? 0 : 0;
   const fullStrength = unit.strength + strengthBonus(unit.strength, level);
-  const teammate = !mine && owner?.team === view.team;
+  const teammate = !mine && !observerActive && owner?.team === view.team;
   const exploring = isExploring(unit, orders);
   const campaignCity = mine ? campaignOf(unit, orders ?? []) : null;
   const campaignName = campaignCity === null ? null : view.cities.find((c) => c.id === campaignCity)?.name ?? 'an enemy city';
@@ -124,16 +127,17 @@ export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
   // Or an upgrade: it lands before the shot, and the new kind's defense can survive it (core `unit_phases_before_cities`).
   // Independent of the shot: a ranged unit can have both, and then chooses (one order a turn).
   const upgradeSavesIt = doomed && upgradeSaves(view, unit);
-  const pendingText = pending ? describeOrder(pending, view).replace(`${fromLabel}: `, '') : '';
+  const pendingText = pending ? describeOrder(pending, view, orders).replace(`${fromLabel}: `, '') : '';
+  // Once an online connection is over no order can be sent, so the status asks for none.
   const status = mode === 'move' && mine && !over ? (coarsePointer() ? 'Choose a tile' : 'Choose a tile · Esc to cancel') : retiring ? 'Retiring with honour this turn'
     : pending
     ? pendingText.charAt(0).toUpperCase() + pendingText.slice(1)
     : exploring ? unit.hp < 100 ? 'Auto-exploring: healing first' : 'Auto-exploring' : campaignName ? `On campaign: ${campaignName}` : unit.goto
       ? `Moving to ${placeName(view, unit.goto, Infinity) ?? 'the marked tile'}`
-      : released ? `${releasedFrom} is secure, needs orders`
+      : released ? `${releasedFrom} is secure${quiet ? '' : ', needs orders'}`
       : standing === 'Sleep' || standing === 'Heal' ? sleepOrderText(unit, standing === 'Heal')
       : standing === 'AutoFire' ? 'Auto-fire: holding this city and shooting visible enemies in range'
-      : mine && !over ? locked || (doomed && !lastShot && !upgradeSavesIt) ? '' : healedLastTurn ? 'Healed to full, needs orders' : 'Needs orders' : '';
+      : mine && !over ? locked || (doomed && !lastShot && !upgradeSavesIt) ? '' : healedLastTurn ? `Healed to full${quiet ? '' : ', needs orders'}` : quiet ? '' : 'Needs orders' : '';
   // An order that won't resolve: its reason, as a sentence, under the unit's status.
   const broken = mine && errs.length > 0;
   const why = errs.map((m) => `${m.charAt(0).toUpperCase()}${m.slice(1)}${/[.!?]$/.test(m) ? '' : '.'}`).join(' ');
@@ -154,8 +158,7 @@ export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
     : upgradeSavesIt && lastShot && upgrade && !upgrade.blocker ? `${cityFire} Upgrade to save it, or take a last shot.`
     : upgradeSavesIt ? `${cityFire} Only an upgrade saves it.`
     : `${cityFire} No order can save it.`;
-  const siegeBlocked = unit.siege_offer?.blocker ?? (unit.siege_offer && unit.siege_offer.price.total > 0 && siegeGold < unit.siege_offer.price.total ? `Needs ${unit.siege_offer.price.total} Gold (${goldOnHand(siegeGold, view)})`
-    : unit.siege_offer && SIEGE_USES_IRON && (siegeBalance.supply.get('Iron') ?? 0) >= (view.supply?.find((s) => s.resource === 'Iron')?.spare ?? 0) ? 'No Iron to spare after your queued orders.' : null);
+  const siegeBlocked = siegeBlocker(unit, view, siegeGold, siegeBalance.supply);
   const roleAction = unit.kind === 'Scout' || unit.kind === 'Settler';
   const improvePrimary = doomed ? (upgradeSavesIt && upgrade && !upgrade.blocker ? 'upgrade' : null) : !roleAction && upgrade && !upgrade.blocker ? 'upgrade'
     : !roleAction && unit.siege_offer && !siegeBlocked ? 'siege' : null;
@@ -184,5 +187,5 @@ export function useUnitCard(unit: UnitView, view: PlayerView, peek = false) {
       preferShot: canShoot && !bow && !pending, canExplore: canAutoExplore(unit.kind), locked, promote: peek && mine && !over && !!unit.promotion_choices && !pendingPromote, moveLessonTile })
     : lead;
   const primaryImprovement = lead === 'upgrade' || lead === 'siege' ? lead : null;
-  return { orders, leads, errors, mode, observerActive, mine, over, strengthTargets, strengthKey, barbarianStrengthKey, onlyBarbarianStrength, unitTile, onWater, canFortify, closed, owner, cityHere, roadOwner, onRoad, moves, moveBonus, level, idleLoss, fullStrength, teammate, exploring, campaignCity, campaignName, joinCampaign, pending, pendingPromote, pendingRename, veteranName, canRename, healedLastTurn, releasedFrom, released, standing, errs, stats, bow, madeBy, fromLabel, col, veteran, retiring, locked, cityFire, doomed, canShoot, lastShot, upgradeSavesIt, pendingText, status, broken, why, spend, upgradeOrder, siegeOrder, upgradeAt, siegeAt, upgradeBalance, siegeBalance, gold, siegeGold, upgrade, fireLine, siegeBlocked, roleAction, improvePrimary, movePrimary, canFound, readyToFound, foundBlocked, coloniaHere, foundLabel, healBlocked, healOffered, healForecastText, healReasonId, moveLessonTile, lead, peekSlot, primaryImprovement };
+  return { orders, leads, quiet, errors, mode, observerActive, mine, over, strengthTargets, strengthKey, barbarianStrengthKey, onlyBarbarianStrength, unitTile, onWater, onHills, canFortify, closed, owner, cityHere, roadOwner, onRoad, moves, moveBonus, level, idleLoss, fullStrength, teammate, exploring, campaignCity, campaignName, joinCampaign, pending, pendingPromote, pendingRename, veteranName, canRename, healedLastTurn, releasedFrom, released, standing, errs, stats, bow, madeBy, fromLabel, col, veteran, retiring, locked, cityFire, doomed, canShoot, lastShot, upgradeSavesIt, pendingText, status, broken, why, spend, upgradeOrder, siegeOrder, upgradeAt, siegeAt, upgradeBalance, siegeBalance, gold, siegeGold, upgrade, fireLine, siegeBlocked, roleAction, improvePrimary, movePrimary, canFound, readyToFound, foundBlocked, coloniaHere, foundLabel, healBlocked, healOffered, healForecastText, healReasonId, moveLessonTile, lead, peekSlot, primaryImprovement };
 }

@@ -10,10 +10,11 @@ import type { CityView, PlayerView, Terrain } from '../types';
 import { PLAYER_BORDER_DASH, hexToRgb, rgba } from '../theme';
 import { CITY_CANVAS, CITY_ERAS, CITY_GROUND, CITY_WORLD, WALLED_TOWN_SCALE, blockedCityDirs, townOval, cityArtArrivals, cityDrawDrop, drawCityCanvas, cityArtEpoch, cityImage, cityStem, cityTier, isBuildingConstantinopleWalls, placeCity, resolveWallRing, walledTown, markStem, ringEraOf, spriteSize, traceCityArt, wallDrawScale, wallImage, type CityTier } from './cityArt';
 import { sitesOf } from './constructionSites';
+import { unmetSeats } from '../empires';
 import { mapBorderColor, mapPlayerColor, type BorderSpec, type MapStyle } from './style';
 import { getBorderVariant, type BorderVariant } from './borderVariant';
 import { MAX_CACHED_LEVELS, MAX_CHUNKS, cacheLimit, evictionPlan, fallbackLevels, showLanded, stageFits, gestureLevel, affectedChunkKeys } from './chunkCache';
-import { drawFeatureArt, drawOrganicSprite, getTerrainVariant, isOrganic, organicSide } from './terrainVariant';
+import { getTerrainVariant, isOrganic } from './terrainVariant';
 import { drawGroundFeature, groundTexture, GROUND_KINDS, improvementGroundTexture, requestTerrainTexture, terrainArtSettlements, terrainArtEpoch, terrainTextureKey, terrainTexturePending, waterTexture, type GroundKind, type GroundTextureKind, type ImprovementGroundKind } from './groundTerrain';
 import { buildForest, drawTree, rockTexture, treesReady, type Forest } from './forest';
 import { mineLayout, minePiecesReady, type MineSpot } from './minePieces';
@@ -24,8 +25,8 @@ import { oilLayout, oilPiecesReady } from './oilPieces';
 import { quartzLayout, quartzPiecesReady } from './quartzPieces';
 import { BANNER_SHIFT, millLogs, millPiecesReady, millSawmill, millTreePick, millTreeRole, type MillPiece } from './millPieces';
 import { encodeTerrain, reliefPending, requestRelief, takeRelief } from './reliefJobs';
-import { ROCK_DETAIL_TEXELS, highlands, reliefSig, rockDetailTile, type ReliefPatch } from './relief';
-import { ORGANIC_REACH, SMALL_REGION, computeRegions, organicKind, organicSig, planOrganic, type Plan, type Regions } from './organicTerrain';
+import { RELIEF_SCALE, ROCK_DETAIL_TEXELS, highlands, reliefSig, rockDetailTile, type ReliefPatch } from './relief';
+import { ORGANIC_REACH, SMALL_REGION, computeRegions, organicKind, organicSig, type Regions } from './organicTerrain';
 import { buildRiverNetwork, changedRiverRects, drawRivers, type RiverNetwork } from './riverArt';
 import {
   CORNERS,
@@ -45,7 +46,8 @@ import {
   type AnyCanvas,
   type Ctx2D,
   blurCanvas,
-  blurField,
+  coastGrid,
+  updateCoastField,
   canvasFilterSupported,
   ctx2d,
   displacementTiles,
@@ -136,20 +138,6 @@ const TERRAIN_IDX: Record<Terrain, number> = {
 const isWater = (t: Terrain | null) => t === 'Ocean' || t === 'Coast';
 /** Organic underlay under a range: a cool stone grey, so a massif reads as rock rather than a brown shadow. */
 const ROCK = '#a39c8c';
-
-/** Mountains and Hills are drawn as shaded relief (relief.ts): only forests keep organic sprites, and the relief covers the rest. */
-function forestsOnly(plan: Plan, terrainAt: (i: number) => Terrain | null): Plan {
-  const elems = plan.elems.filter((e) => e.kind === 'Forest');
-  const byTile = new Map<number, number[]>();
-  elems.forEach((e, k) => {
-    const l = byTile.get(e.tile);
-    if (l) l.push(k);
-    else byTile.set(e.tile, [k]);
-  });
-  const covered = plan.covered.slice();
-  for (let i = 0; i < covered.length; i++) { const t = terrainAt(i); if (t === 'Mountains' || t === 'Hills') covered[i] = 1; }
-  return { elems, byTile, covered };
-}
 
 /** A chunk waiting to be painted, in the order the last draw wants it. */
 interface Queued {
@@ -342,10 +330,9 @@ export class TerrainCache {
   readonly dpr: number;
   private rivers: RiverNetwork | null = null;
   private tiles: PlayerView['tiles'] = [];
-  /** Organic modifier: regions from explored tiles and the sprite plans for near and far zoom. */
+  /** Organic modifier: regions from explored tiles. */
   private organic = isOrganic();
   private regions: Regions | null = null;
-  private plans: { near: Plan; far: Plan } | null = null;
   /** Shaded relief of each explored highland (relief.ts), keyed by its signature so an unchanged range is not rebuilt. */
   private relief = new Map<string, { patch: ReliefPatch; canvas: AnyCanvas; rock: AnyCanvas }>();
   private rockDetail: AnyCanvas | null = null;
@@ -357,6 +344,8 @@ export class TerrainCache {
   private wallAt = new Map<number, Wall>();
   /** Each empire's current era, 0-based (public): a city is painted in its owner's era. */
   private ownerEra = new Map<number, number>();
+  /** Empires not met yet: grey dashed borders and plain Walls until contact. */
+  private unmet: ReadonlySet<number> = new Set();
   /** Per-tile improvement ground code (0=none, 1=farm, 2=irrigated-farm, 3=pasture, 4=lumber-mill) baked into chunks. */
   private impGround: Uint8Array;
   private artEpoch = 0;
@@ -388,9 +377,10 @@ export class TerrainCache {
   private fy0: number;
   private fw: number;
   private fh: number;
-  private sampleTileIdx: Int32Array;
+  private coastSamples: ReturnType<typeof coastGrid>;
   private field: Float32Array;
   private edgeSum: Int32Array;
+  private coastLand: Uint8Array | null = null;
   private soft: { color: Soft; relief: Soft; shallow: Soft; shallowMask: Soft | null; under: Soft | null; ground: Map<GroundTextureKind, Soft>; groundExtent: Soft } | null = null;
   // Scratch canvases reused by every chunk.
   private scratch: { land: AnyCanvas; ground: AnyCanvas; rock: AnyCanvas; mask: AnyCanvas; lines: AnyCanvas; band: AnyCanvas } | null = null;
@@ -430,7 +420,7 @@ export class TerrainCache {
   /** Which border look this cache draws (dev switch; see borderVariant.ts). */
   readonly variant: BorderVariant;
 
-  constructor(view: PlayerView, style: MapStyle, dpr: number, variant: BorderVariant = getBorderVariant()) {
+  constructor(view: PlayerView, style: MapStyle, dpr: number, variant: BorderVariant = getBorderVariant(), private readonly marksOnly = false, private readonly reliefScale = RELIEF_SCALE) {
     this.variant = variant;
     this.w = view.width;
     this.h = view.height;
@@ -448,10 +438,17 @@ export class TerrainCache {
     this.fy0 = this.bounds.minY - MARGIN;
     this.fw = Math.ceil((this.bounds.maxX - this.bounds.minX + 2 * MARGIN) / G) + 1;
     this.fh = Math.ceil((this.bounds.maxY - this.bounds.minY + 2 * MARGIN) / G) + 1;
-    this.sampleTileIdx = new Int32Array(this.fw * this.fh);
-    for (let y = 0; y < this.fh; y++)
-      for (let x = 0; x < this.fw; x++)
-        this.sampleTileIdx[y * this.fw + x] = nearestTile(this.fx0 + x * G, this.fy0 + y * G, this.w, this.h);
+    // The GPU surface only needs the tile and town indexes. It never builds
+    // the painted map's sampling grid, relief fields or chunk backing stores.
+    if (marksOnly) {
+      this.coastSamples = coastGrid(0, 0, 0, () => 0);
+      this.field = new Float32Array();
+      this.edgeSum = new Int32Array();
+      this.update(view);
+      return;
+    }
+    this.coastSamples = coastGrid(this.fw, this.fh, this.w * this.h,
+      (x, y) => nearestTile(this.fx0 + x * G, this.fy0 + y * G, this.w, this.h));
     this.field = new Float32Array(this.fw * this.fh);
     this.edgeSum = new Int32Array((this.fw + 1) * (this.fh + 1));
     this.update(view);
@@ -473,6 +470,9 @@ export class TerrainCache {
     const n = this.w * this.h;
     // `era` is 1-based in the view; a legacy game without eras paints everything Ancient.
     const ownerEra = new Map((view.players ?? []).map((p) => [p.id, Math.max(0, (p.era ?? 1) - 1)] as const));
+    const unmet = unmetSeats(view);
+    // The Swiss Alpine Redoubt says whose city it is, so before contact it is drawn as ordinary Walls.
+    const bastionOf = (id: number) => !unmet.has(id) && view.players.find((p) => p.id === id)?.faction === 'Switzerland';
     const cityAt = new Map<number, CityView>();
     const wallAt = new Map<number, Wall>();
     for (const c of view.cities) {
@@ -480,17 +480,22 @@ export class TerrainCache {
       if (i < 0) continue;
       cityAt.set(i, c);
       if (c.walls) {
-        const bastion = view.players.find((p) => p.id === c.owner)?.faction === 'Switzerland';
-        wallAt.set(i, { bastion, constantinople: Boolean(c.constantinople_walls), building: false, ring: ringEraOf(c.walls_level ?? 1) });
+        wallAt.set(i, { bastion: bastionOf(c.owner), constantinople: Boolean(c.constantinople_walls), building: false, ring: ringEraOf(c.walls_level ?? 1) });
       }
     }
     for (const site of sitesOf(view)) {
       if (!site.walls || wallAt.has(site.tile)) continue;
-      const bastion = view.players.find((p) => p.id === site.owner)?.faction === 'Switzerland';
       const city = cityAt.get(site.tile);
       const constantinople = Boolean(city && isBuildingConstantinopleWalls(view, city));
       // Walls being built become level I: their footings are the Ancient ring's (or Constantinople's).
-      wallAt.set(site.tile, { bastion, constantinople, building: true, ring: ringEraOf(1) });
+      wallAt.set(site.tile, { bastion: bastionOf(site.owner), constantinople, building: true, ring: ringEraOf(1) });
+    }
+    if (this.marksOnly) {
+      this.tiles = view.tiles;
+      this.cityAt = cityAt;
+      this.wallAt = wallAt;
+      this.ownerEra = ownerEra;
+      return;
     }
     let regions: Regions | null = null;
     if (this.organic) regions = computeRegions(this.w, this.h, (i) => (view.tiles[i].explored ? organicKind(view.tiles[i].terrain) : null));
@@ -521,7 +526,8 @@ export class TerrainCache {
       const constantinople = Boolean(nextWall?.constantinople);
       const imp = improvementGroundCode(t);
       const prevImp = this.impGround ? this.impGround[i] : 0;
-      if (s === this.sig[i] && ring === (prevWall?.ring ?? -1) && constantinople === Boolean(prevWall?.constantinople) && imp === prevImp) continue;
+      const recoloured = t.owner !== null && unmet.has(t.owner) !== this.unmet.has(t.owner);
+      if (s === this.sig[i] && ring === (prevWall?.ring ?? -1) && constantinople === Boolean(prevWall?.constantinople) && imp === prevImp && !recoloured) continue;
       if (landChanged(this.sig[i], s)) land = true;
       this.sig[i] = s;
       if (this.impGround) this.impGround[i] = imp;
@@ -568,15 +574,14 @@ export class TerrainCache {
     this.cityAt = cityAt;
     this.wallAt = wallAt;
     this.ownerEra = ownerEra;
+    this.unmet = unmet;
     if (!dirty) return;
     this.cancelJob();
     if (regions && land) {
       const isCity = (i: number) => cityAt.has(i);
-      const tundraNear = (i: number) => [0, 1, 2, 3, 4, 5].some((e) => { const j = neighborIndex(i, e, this.w, this.h); return j >= 0 && view.tiles[j].explored && view.tiles[j].terrain === 'Tundra'; });
       this.regions = regions;
       const terrainAt = (i: number) => view.tiles[i].explored ? view.tiles[i].terrain : null;
-      this.plans = { near: forestsOnly(planOrganic({ regions, isCity, tundraNear, terrainAt, far: false, town: TOWN_OVAL }), terrainAt), far: forestsOnly(planOrganic({ regions, isCity, tundraNear, terrainAt, far: true }), terrainAt) };
-      this.forest = treesReady() ? buildForest({ w: this.w, h: this.h, terrainAt, isCity }) : null;
+      this.forest = treesReady() ? buildForest({ w: this.w, h: this.h, terrainAt, isCity }, this.forest) : null;
     }
     if (land) {
       const prevRivers = this.rivers;
@@ -627,11 +632,11 @@ export class TerrainCache {
     const want = new Set<string>();
     let codes: Uint8Array | null = null;
     for (const tiles of highlands(inp)) {
-      const sig = reliefSig(inp, tiles);
+      const sig = `${this.reliefScale}|${reliefSig(inp, tiles)}`;
       want.add(sig);
       if (this.relief.has(sig)) continue;
       codes ??= encodeTerrain(this.w * this.h, terrainAt);
-      const now = requestRelief(this.w, this.h, codes, tiles, sig);
+      const now = requestRelief(this.w, this.h, codes, tiles, sig, this.reliefScale);
       if (now) this.addRelief(now, rects);
     }
     this.reliefWant = want;
@@ -716,24 +721,10 @@ export class TerrainCache {
   }
 
   private rebuildFields() {
-    const n = this.w * this.h;
-    const lv = new Float32Array(n);
-    for (let i = 0; i < n; i++) lv[i] = this.landValue(i);
-    const f = this.field;
-    for (let k = 0; k < f.length; k++) f[k] = lv[this.sampleTileIdx[k]];
-    blurField(f, this.fw, this.fh, (6.5 * K) / G);
-    // Summed-area table of "near the coast" cells so chunk blocks can skip pure land or sea.
-    const W1 = this.fw + 1;
-    const es = this.edgeSum;
-    es.fill(0);
-    for (let y = 0; y < this.fh; y++) {
-      let row = 0;
-      for (let x = 0; x < this.fw; x++) {
-        const a = f[y * this.fw + x];
-        row += a > 0.002 && a < 0.998 ? 1 : 0;
-        es[(y + 1) * W1 + x + 1] = es[y * W1 + x + 1] + row;
-      }
-    }
+    const land = new Uint8Array(this.w * this.h);
+    for (let i = 0; i < land.length; i++) land[i] = this.landValue(i);
+    updateCoastField(this.field, this.edgeSum, this.coastSamples, (6.5 * K) / G, this.coastLand, land);
+    this.coastLand = land;
     this.buildSoft();
   }
 
@@ -1044,6 +1035,24 @@ export class TerrainCache {
   static levelFor(eff: number): number {
     for (let i = 0; i < LEVELS.length; i++) if (LEVELS[i] >= eff * LEVEL_SLACK) return i;
     return LEVELS.length - 1;
+  }
+
+  /** The same strategic marks over a depth-tested surface. The GPU already
+   * supplied ground, rivers and fog. Remembered towns retain their faded ink. */
+  drawMarks(g: CanvasRenderingContext2D, cam: FrameCam, w: number, h: number) {
+    const s = this.dpr * cam.zoom, px = 1 / cam.zoom;
+    const x = cam.x - w * px / 2, y = cam.y - h * px / 2;
+    const tiles = tilesInRect(x - 84, y - 84, x + w * px + 84, y + h * px + 84, this.w, this.h);
+    this.chunkZoom = cam.zoom;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, g.canvas.width, g.canvas.height);
+    g.setTransform(s, 0, 0, s, -x * s, -y * s);
+    this.drawGrid(g, tiles, px);
+    this.drawTowns(g, tiles, s, false);
+    this.drawTerritory(g, tiles, x, y, s, px);
+    this.drawTowns(g, tiles, s, true);
+    g.restore();
   }
 
   /**
@@ -1892,10 +1901,10 @@ export class TerrainCache {
       world(g);
       // 7. Grid: each shared edge once, land edges darker than sea edges. Organic terrain draws it over
       // its art instead (a faint overlay, now the only grid line), so tiles still read inside a wood.
-      if (!this.plans) this.drawGrid(g, tiles, px);
+      if (!this.regions) this.drawGrid(g, tiles, px);
       // 8-9. Glyphs, rivers and towns.
-      this.drawGlyphs(g, tiles, s);
-      if (this.plans) {
+      this.drawGlyphs(g, tiles);
+      if (this.regions) {
         this.drawOrganic(g, tiles, s);
         this.drawGrid(g, tiles, px);
       }
@@ -2231,7 +2240,7 @@ export class TerrainCache {
         const x0 = cx + a[0] * HEX_SIZE, y0 = cy + a[1] * HEX_SIZE, x1 = cx + b[0] * HEX_SIZE, y1 = cy + b[1] * HEX_SIZE;
         p.moveTo(x0, y0);
         p.lineTo(x1, y1);
-        if (this.plans && this.casedEdge(i, nb)) { art.moveTo(x0, y0); art.lineTo(x1, y1); }
+        if (this.regions && this.casedEdge(i, nb)) { art.moveTo(x0, y0); art.lineTo(x1, y1); }
       }
     }
     g.lineWidth = px;
@@ -2239,7 +2248,7 @@ export class TerrainCache {
     g.stroke(water);
     g.strokeStyle = this.style.grid;
     g.stroke(land);
-    if (this.plans) {
+    if (this.regions) {
       const a = this.style.gridArt;
       g.lineCap = 'round';
       g.lineWidth = px * a.casing;
@@ -2261,7 +2270,7 @@ export class TerrainCache {
     return !this.loneRock(a ? i : j);
   }
 
-  private drawGlyphs(g: Ctx2D, tiles: number[], s: number) {
+  private drawGlyphs(g: Ctx2D, tiles: number[]) {
     const S = this.style;
     const detail = this.chunkZoom > 0.45;
     g.lineCap = 'round';
@@ -2269,7 +2278,8 @@ export class TerrainCache {
     for (const i of tiles) {
       const t = this.tiles[i];
       if (!t.explored || !t.terrain || this.cityAt.has(i)) continue;
-      if (this.plans?.near.covered[i]) continue;
+      // Every explored forest, hill and mountain belongs to a region: trees and relief are painted there, not glyphs.
+      if (this.regions && this.regions.id[i] >= 0) continue;
       const c = i % this.w;
       const r = (i - c) / this.w;
       const rr = (k: number) => rnd(c, r, k);
@@ -2282,11 +2292,6 @@ export class TerrainCache {
       if ((t.terrain === 'Grassland' || t.terrain === 'Plains' || t.terrain === 'Desert')) {
         if (drawGroundFeature(g, t.terrain as GroundKind, c, r, this.artFade)) { g.restore(); continue; }
       }
-      const art = getTerrainVariant() !== 'current' && (t.terrain === 'Forest' || t.terrain === 'Hills' || t.terrain === 'Mountains');
-      if (art && drawFeatureArt(g, {
-        kind: t.terrain as 'Forest' | 'Hills' | 'Mountains', c, r, zoom: this.chunkZoom, devPerWorld: s, alpha: this.artFade,
-        tundra: t.terrain === 'Forest' && [0, 1, 2, 3, 4, 5].some((e) => { const j = neighborIndex(i, e, this.w, this.h); return j >= 0 && this.tiles[j].terrain === 'Tundra'; }),
-      })) { g.restore(); continue; }
       switch (t.terrain) {
         case 'Forest': {
           const n = 6 + Math.floor(rr(1) * 3);
@@ -2519,7 +2524,7 @@ export class TerrainCache {
    */
   private drawLoosePieces(g: Ctx2D, tiles: number[], sight: boolean) {
     // Only the organic terrain draws loose improvement pieces; elsewhere the disc stays (improvementArt.ts::fieldsOnly).
-    if (!this.plans || !bakesFields(this.chunkZoom)) return;
+    if (!this.regions || !bakesFields(this.chunkZoom)) return;
     const spots: { x: number; y: number; spot: MineSpot }[] = [];
     for (const i of tiles) {
       if (this.tiles[i].visible !== sight) continue;
@@ -2598,37 +2603,9 @@ export class TerrainCache {
     g.restore();
   }
 
-  /** Organic sprites anchored on the chunk's tiles, in the plan's painter order. */
+  /** The organic forests on the chunk's tiles, from the painted tree library. */
   private drawOrganic(g: Ctx2D, tiles: number[], s: number) {
-    const zoom = this.chunkZoom;
-    const far = zoom * 36 < 22;
-    if (this.forest) { this.drawForest(g, this.forest, tiles, s, far); return; }
-    const plan = far ? this.plans!.far : this.plans!.near;
-    const picked: number[] = [];
-    for (const i of tiles) {
-      const l = plan.byTile.get(i);
-      if (l) for (const k of l) picked.push(k);
-    }
-    if (!picked.length) return;
-    picked.sort((a, b) => a - b);
-    const side = organicSide(far);
-    const S = this.style;
-    g.save();
-    g.imageSmoothingEnabled = true;
-    g.imageSmoothingQuality = 'high';
-    for (const k of picked) {
-      const e = plan.elems[k];
-      if (e.kind === 'Forest' && this.impGround[e.tile] === IMP_LUMBER) {
-        const dx = e.x - centerX(e.tile, this.w);
-        const dy = e.y - centerY(e.tile, this.w);
-        const ang = Math.atan2(dy, dx);
-        const gladeR = HEX_SIZE * (0.46 + 0.08 * Math.sin(ang * 3 + e.tile * 1.7));
-        if (dx * dx + dy * dy < gladeR * gladeR) continue;
-      }
-      const t = this.tiles[e.tile];
-      drawOrganicSprite(g, e.kind, e.sprite, far, e.x, e.y, side * e.scale, s, (t.visible ? 1 : S.fog.glyph) * this.artFade);
-    }
-    g.restore();
+    if (this.forest) this.drawForest(g, this.forest, tiles, s, this.chunkZoom * 36 < 22);
   }
 
   /**
@@ -2744,7 +2721,8 @@ export class TerrainCache {
       else owners.set(own, [i]);
     }
     if (!owners.size) return;
-    const blur = S.border.blur > 0 && canvasFilterSupported();
+    // The blur scratch canvas is sized for a single painted chunk.
+    const blur = !this.marksOnly && S.border.blur > 0 && canvasFilterSupported();
     for (const [owner, idx] of owners) {
       const col = mapPlayerColor(owner);
       const area = new Path2D();
@@ -2831,6 +2809,8 @@ export class TerrainCache {
     const floor = (world: number, minPx: number) => (world > 0 ? Math.max(world, minPx * px) : 0);
     const ink = rgba(S.tone.ink, spec.inkAlpha);
     for (const [owner, idx] of owners) {
+      // Grey alone reads as Germany's steel, so an empire not met yet has a dashed line, like its "?" disc.
+      const dashed = this.unmet.has(owner);
       const col = mapBorderColor(owner);
       const area = new Path2D();
       for (const i of idx) hexPath(area, centerX(i, this.w), centerY(i, this.w), HEX_SIZE + 0.4 * K);
@@ -2876,7 +2856,9 @@ export class TerrainCache {
         const lineW = floor(spec.line, spec.lineMin);
         g.strokeStyle = col;
         g.lineWidth = 2 * (inkW + outerW + lineW);
+        if (dashed) { g.lineCap = 'butt'; g.setLineDash(UNMET_DASH); g.lineDashOffset = UNMET_DASH[0] / 2; }
         g.stroke(path);
+        if (dashed) { g.lineCap = 'round'; g.setLineDash([]); }
         if (outerW) {
           g.strokeStyle = outerCol;
           g.lineWidth = 2 * (inkW + outerW);
@@ -3005,3 +2987,5 @@ function wobblyHex(g: Ctx2D | Path2D, cx: number, cy: number, size: number) {
   }
   g.closePath();
 }
+/** The border dash of an empire not met yet, in world units: two periods to a hex edge, so dashes join at every corner. */
+const UNMET_DASH = [HEX_SIZE / 4, HEX_SIZE / 4];

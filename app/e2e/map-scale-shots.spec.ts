@@ -1,8 +1,8 @@
 // Review shots for the map's world scale: a large town with a world wonder, painted improvements and a unit around it,
 // at the opening zoom and close up, on a 2x screen. Run on the cloud box with MAP_SCALE_SHOTS set to an output folder:
 //   MAP_SCALE_SHOTS=/tmp/scale npx playwright test e2e/map-scale-shots.spec.ts
-import { test as base, expect, type Page } from '@playwright/test';
-import { createServer } from 'vite';
+import type { Page } from '@playwright/test';
+import { expect, test } from './devServer';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { coreFixture } from '../src/test/coreFixture';
@@ -15,20 +15,7 @@ import type { BuildingKind, Resource, TechId, Terrain } from '../src/types';
 const output = process.env.MAP_SCALE_SHOTS;
 /** The world wonder to stand beside the town (MAP_SCALE_WONDER, default the Grand Canal). */
 const wonder = (process.env.MAP_SCALE_WONDER ?? 'GrandCanal') as BuildingKind;
-type MapWindow = Window & { legatum: typeof useGame; legatumMap: { camera: { zoom: number }; redraw(): void } };
-
-const test = base.extend<{}, { devURL: string }>({
-  devURL: [async ({}, use) => {
-    const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false } });
-    await server.listen();
-    try {
-      const address = server.httpServer!.address();
-      if (!address || typeof address === 'string') throw new Error('Vite did not bind');
-      await use(`http://127.0.0.1:${address.port}`);
-    } finally { await server.close(); }
-  }, { scope: 'worker' }],
-  baseURL: async ({ devURL }, use) => { await use(devURL); },
-});
+type MapWindow = Window & { legatum: typeof useGame; legatumMap: { camera: { zoom: number }; redraw(): void; terrain: { missing: number; level: number; wanted: number } } };
 
 function scene() {
   const s = improvementCity({ techs: ['Education', 'Gunpowder', 'Industrialization', 'Combustion', 'Electricity'] as TechId[] });
@@ -74,6 +61,16 @@ async function open(page: Page, game: string) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
+/** Waits until the zoom's own chunk level is drawn with none missing or stale. A failure carries the cache's counters. */
+async function settle(page: Page) {
+  // The counters are the last draw's: let the redraw at the new camera happen first.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const stats = () => page.evaluate(() => (window as unknown as MapWindow).legatumMap.terrain);
+  try {
+    await expect.poll(async () => { const t = await stats(); return t.missing === 0 && t.level === t.wanted; }, { timeout: 30_000 }).toBe(true);
+  } catch (e) { throw new Error(`map did not settle: ${(e as Error).message}\n${JSON.stringify(await stats())}`); }
+}
+
 test.use({ viewport: { width: 1440, height: 900 }, browserName: 'chromium', deviceScaleFactor: 2, ...(process.env.PW_CHROMIUM ? { launchOptions: { executablePath: process.env.PW_CHROMIUM } } : {}) });
 
 test('map world scale: town, wonder, improvements and a unit', async ({ page }) => {
@@ -92,7 +89,7 @@ test('map world scale: town, wonder, improvements and a unit', async ({ page }) 
       w.legatumMap.camera.zoom = zoom;
       w.legatumMap.redraw();
     }, { at, zoom });
-    await page.waitForTimeout(1200);
+    await settle(page);
     await page.screenshot({ path: path.join(output!, `scale-${wonder}-${name}.png`), clip: { x: 300, y: 120, width: 840, height: 620 }, animations: 'disabled' });
   }
 });

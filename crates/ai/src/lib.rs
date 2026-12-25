@@ -15,6 +15,7 @@ mod adaptation;
 mod age_cards;
 mod air;
 mod analysis;
+mod arena;
 mod army_commit;
 #[doc(hidden)]
 pub mod assembly_trace;
@@ -75,10 +76,7 @@ mod params;
 pub mod plan;
 mod production;
 pub use economic_automation::choose as city_automation_choice;
-mod proxy;
 mod proxy_playbook;
-mod proxy_v4;
-mod proxy_v5;
 mod purchase_defense;
 mod random;
 mod raze;
@@ -89,6 +87,7 @@ mod rome_found_now;
 mod rome_opening;
 mod rome_second_war;
 mod runaway;
+mod score_race;
 mod scripted;
 pub mod search;
 mod siege_buy;
@@ -163,13 +162,10 @@ pub use knobs::Knobs;
 pub use military::AssaultProbe;
 pub use params::{AiParams, DecisionOverrides, DecisionParams, KnobValues, PARAMS_SCHEMA};
 pub use production::{ProductionTrace, SettlerGates};
-pub use proxy::{PROXY_V2_VERSION, ProxyV2Brain};
 pub use proxy_playbook::{
     HumanMongolsBrain, HumanPlaybookV6Brain, HumanPlaybookV7Brain, HumanSpartaBrain,
     PROXY_V6_VERSION, PROXY_V7_VERSION, PROXY_V8_MONGOLS_VERSION, PROXY_V8_SPARTA_VERSION,
 };
-pub use proxy_v4::{PROXY_VERSION, ProxyBrain};
-pub use proxy_v5::{HumanPlaybookBrain, PROXY_V5_VERSION};
 pub use random::RandomBrain;
 pub use scripted::{
     CampaignPhase, CampaignPlan, OrderStage, OrderTrace, RejectedOrder, ScriptedBrain,
@@ -189,6 +185,16 @@ pub struct OpponentMemory {
     pub threat_log: Vec<threat::ThreatEvent>,
     #[serde(default)]
     pub campaigns: campaign::CampaignMemory,
+    /// The committed win plan (absent in older saves, which start it afresh).
+    #[serde(default)]
+    pub(crate) win_plan: search::win_plan::WinPlanMemory,
+    /// Where our air strikes met enemy Fighters (absent in older saves).
+    #[serde(default)]
+    pub(crate) air: air::AirMemory,
+    /// The campaign memory a planned turn started from, with that turn, so a save made after the
+    /// AI has planned replans the same orders (absent in older saves).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) planning_campaigns: Option<(u32, campaign::CampaignMemory)>,
 }
 
 pub trait Brain: Send {
@@ -445,7 +451,7 @@ fn path_avoiding(
                 .iter()
                 .any(|c| c.pos == h && view.at_war(view.me, c.owner))
     };
-    let path = legatum_core::path::find_path_by_index(map, from, to, |ai, bi| {
+    let path = legatum_core::path::find_path_by_index_dir(map, from, to, |ai, bi, dir| {
         let b = map.hex_at(bi);
         if bi != to_idx && (avoid.contains(&b) || enemy_at(b)) {
             return None;
@@ -460,7 +466,7 @@ fn path_avoiding(
         if (can_embark && coast(bi)) || coast(ai) {
             return Some(1);
         }
-        map.step_cost_at(ai, bi)
+        map.step_cost_dir(ai, bi, dir)
     })?;
     (!path.is_empty()).then_some(path)
 }

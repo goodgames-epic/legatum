@@ -1,7 +1,8 @@
 /** Map advice from the Rust core's fogged view and anonymous city-spacing mask. */
-import { Game } from './wasm-pkg/legatum.js';
+import { Game } from './engineGame';
 import { minCityGap, terrainYieldsFor, unitClass } from './data';
-import { empireOfPlayer } from './empires';
+import { empireIfMet } from './empires';
+import { atFullHealth } from './goalCities';
 import { engineWork } from './frameTelemetry';
 import { tileIndex } from './hex';
 import { UNIT_ACTIONS, orderUnit } from './orders';
@@ -70,7 +71,7 @@ export function foundCityBlocker(view: PlayerView, pos: Hex, brief = false): str
     return 'Cities can only be founded on passable land.';
   if (typeof blocker === 'object' && 'Wonder' in blocker) return 'A natural wonder occupies this tile.';
   if (typeof blocker === 'object' && 'Foreign' in blocker)
-    return `This tile belongs to ${empireOfPlayer(view, blocker.Foreign)}${brief ? '' : ': found cities on land you or nobody owns.'}`;
+    return `This tile belongs to ${empireIfMet(view, blocker.Foreign)}${brief ? '' : ': found cities on land you or nobody owns.'}`;
   if (typeof blocker === 'object' && 'TooClose' in blocker) {
     const gap = minCityGap(view.players.find((p) => p.id === view.me)?.faction ?? 'Athens', view.rule_experiments);
     const near = blocker.TooClose;
@@ -95,7 +96,7 @@ export const isReadyFounder = (view: PlayerView, unit: UnitView): boolean => uni
 export function foundCityUnitBlocker(view: PlayerView, unit: UnitView, brief = false): string | null {
   if (!isFounderCandidate(view, unit)) return 'Only Settlers or Roman melee veterans found cities.';
   if (unit.kind !== 'Settler') {
-    if ((unit.level ?? 0) < 1) return brief ? 'Needs promotion' : 'Fight until this melee unit earns its first promotion.';
+    if ((unit.level ?? 0) < 1) return brief ? 'Needs promotion' : 'To found a city, this unit must first earn a promotion.';
     if (unit.hp < 100) return brief ? 'Needs full health' : `Needs full health: ${unit.hp}/100. Heal before founding.`;
   }
   return foundCityBlocker(view, unit.pos, brief);
@@ -131,14 +132,14 @@ export function settlementScores(view: PlayerView, unit: UnitView, reserved: Hex
 
 const coloniaSiteCache = new WeakMap<PlayerView, boolean | null>();
 /**
- * Rome: whether any site this view knows founds the Colonia Victrix for its first founder. It is the Settle lens's own
+ * Rome: whether any site this view knows founds the Colonia Victrix for its first founder at full health (the engine scores no site for a wounded one). It is the Settle lens's own
  * engine call (`settlement_sites`, the `colonia` flag), made at most once per view and remembered, so the dock and the
- * unit card need no per-turn scan in core. Null when there is no founder or the engine is not loaded (callers then
+ * unit card need no per-turn scan in core. Null when there is no such founder or the engine is not loaded (callers then
  * keep the plain wording).
  */
 export function coloniaSiteKnown(view: PlayerView): boolean | null {
   if (coloniaSiteCache.has(view)) return coloniaSiteCache.get(view)!;
-  const id = view.actions?.colonia?.founders[0];
+  const id = view.actions?.colonia?.founders.find((u) => atFullHealth(view, u));
   const unit = id === undefined ? undefined : view.units.find((u) => u.id === id);
   let known: boolean | null = null;
   if (unit) try { known = settlementScores(view, unit, []).some((s) => s.colonia); } catch { known = null; }

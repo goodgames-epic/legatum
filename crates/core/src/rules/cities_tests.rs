@@ -1,41 +1,11 @@
 use super::*;
 use crate::experiments::FactionRule;
-use crate::game::{blank_game, spawn_unit};
-use crate::state::{GameSetup, Map, PlayerSetup};
+use crate::game::spawn_unit;
+use crate::state::Map;
 
 /// A 20x20 grassland game with the given (faction, team) per player.
 pub(crate) fn test_game(players: &[(Faction, u8)]) -> GameState {
-    let setup = GameSetup {
-        seed: 7,
-        width: 20,
-        height: 20,
-        players: players
-            .iter()
-            .enumerate()
-            .map(|(i, (faction, team))| PlayerSetup {
-                name: format!("P{i}"),
-                faction: *faction,
-                team: TeamId(*team),
-                is_human: false,
-                difficulty: Default::default(),
-                search: false,
-                experimental: false,
-            })
-            .collect(),
-        turn_limit: Some(150),
-        legacy_all_war: false,
-        ai_alliances: false,
-        barbarians: false,
-        rule_experiments: Default::default(),
-        deals: false,
-        blitz: false,
-    };
-    let mut state = blank_game(&setup, Map::new(20, 20, Terrain::Grassland));
-    // These city/combat fixtures predate diplomacy and explicitly start at War.
-    for r in &mut state.diplomacy.as_mut().unwrap().relations {
-        r.state = crate::diplomacy::RelationState::War;
-    }
-    state
+    crate::rules::test_support::war_game(7, 20, 20, players)
 }
 
 /// Two Athens empires (no terrain bonuses, no unit cap) on separate teams.
@@ -3804,7 +3774,7 @@ fn player_facing_messages_never_contain_camel_case_identifiers() {
     for tech in &TechId::ALL {
         let name = data::tech_name(*tech);
         let era = crate::eras::era_of_tech(*tech);
-        let mut earlier = BTreeSet::new();
+        let mut earlier = KindSet::new();
         for t in TechId::ALL {
             if crate::eras::era_of_tech(t) < era {
                 earlier.insert(t);
@@ -3812,9 +3782,9 @@ fn player_facing_messages_never_contain_camel_case_identifiers() {
         }
         let cases = [
             // Already known.
-            (BTreeSet::from([*tech]), Order::SetResearch { tech: *tech }),
+            (KindSet::from([*tech]), Order::SetResearch { tech: *tech }),
             (
-                BTreeSet::from([*tech]),
+                KindSet::from([*tech]),
                 Order::SetResearchQueue { techs: vec![*tech] },
             ),
             // In the current era, but twice in the plan.
@@ -5071,17 +5041,26 @@ fn research_goal_fills_an_empty_queue_across_eras_and_clears_once_known() {
         &mut Vec::new(),
     );
     s.player_mut(P0).science_stored = 100_000;
-    process_research(&mut s, &mut Vec::new());
+    let mut events = Vec::new();
+    process_research(&mut s, &mut events);
     assert!(s.player(P0).techs.contains(&Writing));
+    // The report names what the goal put next, never "choose next" (#2807).
+    let next = |next| Event::ResearchQueueAdvanced { player: P0, next };
+    assert!(events.contains(&next(Some(Philosophy))));
     // The queue ran out, so the goal refilled it directly with Philosophy (now unlocked).
     assert_eq!(s.player(P0).research_queue, vec![Philosophy]);
     assert_eq!(s.player(P0).researching, Some(Philosophy));
     let saved = serde_json::to_string(&s).unwrap();
     let loaded: GameState = serde_json::from_str(&saved).unwrap();
     assert_eq!(loaded, s);
-    process_research(&mut s, &mut Vec::new());
+    let mut events = Vec::new();
+    process_research(&mut s, &mut events);
     assert!(s.player(P0).techs.contains(&Philosophy));
     assert_eq!(s.player(P0).research_goal, None, "a known goal is cleared");
+    assert!(
+        events.contains(&next(None)),
+        "the goal is reached, so there is a choice again"
+    );
     // Clearing a goal is always allowed.
     let clear = Order::SetResearchGoal { tech: None };
     assert!(validate_city_order(&s, P0, &clear).is_ok());

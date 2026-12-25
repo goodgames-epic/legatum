@@ -1,8 +1,9 @@
 import { Children, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useCoarsePointer } from './useCoarsePointer';
-import { BreakdownTable, Icon, YIELD_LABEL, YieldSourceTable, YieldsAfter } from './bits';
+import { BreakdownTable, Icon, signed, YIELD_LABEL, YieldSourceTable, YieldsAfter } from './bits';
 import { Amounts } from './Amounts';
+import { thousands } from '../score';
 
 type Placement = 'bottom' | 'top' | 'left' | 'right';
 type Mode = 'hover' | 'pinned' | null;
@@ -18,9 +19,12 @@ let openTip: OpenTip | null = null;
 let lastHoverClose = -Infinity;
 /** Focus shows a tooltip only when it came from the keyboard, never from a click or a tap. */
 let keyboardModality = true;
+/** The pointer has not moved since the last key: a panel that key opened may land under it, which is not a hover. */
+let pointerResting = false;
 if (typeof document !== 'undefined') {
-  document.addEventListener('keydown', () => { keyboardModality = true; }, true);
-  document.addEventListener('pointerdown', () => { keyboardModality = false; }, true);
+  document.addEventListener('keydown', () => { keyboardModality = true; pointerResting = true; }, true);
+  document.addEventListener('pointerdown', () => { keyboardModality = false; pointerResting = false; }, true);
+  document.addEventListener('pointermove', () => { pointerResting = false; }, { capture: true, passive: true });
 }
 
 /** A tooltip or breakdown is shown: its Escape closes it before anything else. */
@@ -73,7 +77,7 @@ function summarize(table: ReactElement | null): string | null {
   if (!table) return null;
   if (table.type === BreakdownTable) {
     const { b, title, unit } = table.props as Parameters<typeof BreakdownTable>[0];
-    return `${title ?? 'Total'}: ${b.total}${unit ? ` ${unit}` : ''}`;
+    return `${title ?? 'Total'}: ${b.total < 0 ? signed(b.total) : thousands(b.total)}${unit ? ` ${unit}` : ''}`;
   }
   if (table.type === YieldSourceTable) {
     const { yields, k } = table.props as Parameters<typeof YieldSourceTable>[0];
@@ -138,6 +142,7 @@ export function Tip({
   const coarse = useCoarsePointer();
   const ref = useRef<HTMLElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awaitsMove = useRef(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
   const [mode, setMode] = useState<Mode>(null);
   const modeRef = useRef<Mode>(null);
@@ -239,18 +244,22 @@ export function Tip({
       else if (ref.current) setRect(ref.current.getBoundingClientRect());
     };
     const reposition = () => { if (modeRef.current && ref.current) setRect(ref.current.getBoundingClientRect()); };
+    // A phone sheet or tray slides in: a tip placed on the way is measured again where it stops.
+    const settled = (e: AnimationEvent) => { if ((e.target as Element).matches('.m-sheet, .m-tray')) reposition(); };
     // A hover tip whose trigger leaves the view without a scroll (a panel collapses, a list reflows) goes too.
     const gone = mode === 'hover' && ref.current && typeof IntersectionObserver !== 'undefined'
       ? new IntersectionObserver((entries) => { if (entries.some((x) => !x.isIntersecting && x.boundingClientRect.width > 0)) close(); })
       : null;
     if (gone && ref.current) gone.observe(ref.current);
     window.addEventListener('resize', reposition);
+    document.addEventListener('animationend', settled, true);
     document.addEventListener('scroll', scrolled, true);
     document.addEventListener('keydown', dismiss, true);
     document.addEventListener('pointerdown', outside, true);
     return () => {
       gone?.disconnect();
       window.removeEventListener('resize', reposition);
+      document.removeEventListener('animationend', settled, true);
       document.removeEventListener('scroll', scrolled, true);
       document.removeEventListener('keydown', dismiss, true);
       document.removeEventListener('pointerdown', outside, true);
@@ -282,8 +291,10 @@ export function Tip({
       tabIndex={ownTrigger ? 0 : undefined}
       role={ownTrigger ? 'group' : undefined}
       aria-describedby={ownTrigger || hoverOnly ? id : undefined}
-      onPointerEnter={(e) => { if (e.pointerType === 'mouse') hoverIn(); }}
-      onPointerLeave={(e) => { if (e.pointerType === 'mouse') hoverOut(); }}
+      onPointerEnter={(e) => { if (e.pointerType !== 'mouse') return; awaitsMove.current = pointerResting; if (!pointerResting) hoverIn(); }}
+      // Capture, as enter does: outer first, so a tip inside another opens last and stays.
+      onPointerMoveCapture={() => { if (awaitsMove.current) { awaitsMove.current = false; hoverIn(); } }}
+      onPointerLeave={(e) => { if (e.pointerType !== 'mouse') return; awaitsMove.current = false; hoverOut(); }}
       // Pressing a control is not a request to read about it: the hover tooltip steps aside.
       onPointerDown={() => { cancelShow(); if (controlTip && modeRef.current === 'hover') close(); }}
       onClick={(e) => {
@@ -386,9 +397,9 @@ export function placeBubble(
 
 /**
  * What a tooltip should stay clear of: its own panel (when it isn't most of the screen), the
- * primary controls (unit actions, the This Turn panel with End turn) and the top bar's readouts.
+ * primary controls (unit actions, the This Turn panel with End turn, a phone tray) and the top bar's readouts.
  */
-const PRIMARY = '.unit-panel .actions, .seatbar, .topbar, .research-detail .primary, [data-tip-avoid]';
+const PRIMARY = '.unit-panel .actions, .m-tray, .seatbar, .topbar, .research-detail .primary, [data-tip-avoid]';
 function avoidBoxes(trigger: HTMLElement | null, near = false): Box[] {
   if (!trigger) return [];
   const screen = window.innerWidth * window.innerHeight;
@@ -403,6 +414,8 @@ function avoidBoxes(trigger: HTMLElement | null, near = false): Box[] {
   for (const el of document.querySelectorAll(PRIMARY)) {
     // Behind a modal, the page's controls don't matter.
     if (modal && !modal.contains(el)) continue;
+    // A phone tray is kept clear only by its own tips: one from the top of the screen would jump over the top row.
+    if (el.matches('.m-tray') && !el.contains(trigger)) continue;
     // A hover-only label may cover the area it sits in (the sidebar), never a control elsewhere.
     if (near && el.contains(trigger)) continue;
     const r = el.getBoundingClientRect();
@@ -410,6 +423,17 @@ function avoidBoxes(trigger: HTMLElement | null, near = false): Box[] {
   }
   return boxes;
 }
+
+/** Over a phone's map, where a tip may go: under the top row, and above an open sheet's buttons, the open tray or the turn button. A sheet covers the turn button. */
+function phoneBand(trigger: HTMLElement | null): { top: number; bottom: number } | null {
+  const row = document.querySelector('.m-top');
+  if (!trigger || !row || trigger.closest('dialog')) return null;
+  const floor = trigger.closest('.m-tray') ?? (trigger.closest('.m-sheet') ? null : document.querySelector('.m-sheet-foot') ?? document.querySelector('.m-tray') ?? document.querySelector('.m-turn'));
+  return { top: row.getBoundingClientRect().bottom, bottom: floor?.getBoundingClientRect().top || window.innerHeight };
+}
+
+/** The least height a phone tip is worth squeezing into: a title and two lines, then it scrolls. */
+const MIN_ROOM = 104;
 
 function Bubble({ id, rect, trigger, placement, children, mode, onClose, near }: {
   id: string;
@@ -424,13 +448,20 @@ function Bubble({ id, rect, trigger, placement, children, mode, onClose, near }:
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const pinned = mode === 'pinned';
+  // A tip opens at its top, not where it was last scrolled.
+  useLayoutEffect(() => { if (mode && ref.current) ref.current.scrollTop = 0; }, [mode]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !rect) { setPos(null); return; }
+    // A phone tip fits its band, above or below what was tapped, and a long one scrolls inside. With too little room for that it keeps its own height.
+    const band = phoneBand(trigger.current);
+    const room = band ? Math.max(Math.min(rect.top, band.bottom) - band.top, band.bottom - Math.max(rect.bottom, band.top)) - 16 : 0;
+    const fits = band && room >= MIN_ROOM ? band : null;
+    el.style.maxHeight = fits ? `${room}px` : '';
     const b = el.getBoundingClientRect();
     const bar = document.querySelector('.topbar');
-    const top = bar && !bar.contains(trigger.current) ? bar.getBoundingClientRect().bottom : 0;
-    setPos(placeBubble(rect, b, placement, { width: window.innerWidth, height: window.innerHeight, top }, avoidBoxes(trigger.current, near)));
+    const top = fits?.top ?? (bar && !bar.contains(trigger.current) ? bar.getBoundingClientRect().bottom : 0);
+    setPos(placeBubble(rect, b, placement, { width: window.innerWidth, height: fits?.bottom ?? window.innerHeight, top }, avoidBoxes(trigger.current, near)));
   }, [rect, placement, mode, children]);
   return (
     <div

@@ -124,13 +124,27 @@ it('one grid: every met empire’s price for each agreement, read from their sid
   expect(suggestDealGold.mock.calls.some(([, , kind]) => kind === 'Alliance')).toBe(true);
   expect(cellOf(1, 'OpenBorders').textContent).toContain('+25 Gold');
   expect(cellOf(1, 'OpenBorders').textContent).toContain('They pay you');
-  expect(cellOf(1, 'Alliance').textContent).toContain('−120 Gold');
+  expect(cellOf(1, 'Alliance').textContent).toContain('−120 GoldYou pay when they accept');
   // At Peace already: Peace is not on offer, and the reason stands in place.
   expect(cellOf(1, 'Peace').tagName).toBe('SPAN');
   expect(cellOf(1, 'Peace').textContent).toContain('Already at Peace.');
   // A refusal is said in place, not offered as a button to a deal they turn down.
   expect(cellOf(2, 'OpenBorders').tagName).toBe('SPAN');
   expect(cellOf(2, 'OpenBorders').textContent).toBe('Refuses');
+});
+
+it('an Alliance that asks no Gold shows its upkeep, never Free', async () => {
+  const { view } = await start({ quotes: (_f, to) => ({ acceptable: true, gold: view.players.find((p) => p.id === to)!.team === 1 ? 0 : view.players.find((p) => p.id === to)!.team === 2 ? -25 : 500, affordable: view.players.find((p) => p.id === to)!.team < 3 }) });
+  render();
+  act(() => tabButton('Quick deals')!.click());
+  const upkeep = view.diplomacy.actions.find((a) => a.order.type === 'ProposeTreaty' && a.order.to === 1 && a.order.kind === 'Alliance')!.upkeep!;
+  expect(upkeep).toBeGreaterThan(0);
+  expect(cellOf(1, 'Alliance').textContent).toBe(`−${upkeep} Gold a turnUpkeep while allied`);
+  expect(cellOf(2, 'Alliance').textContent).toBe(`+25 GoldThey pay youYou pay ${upkeep} Gold a turn`);
+  // A price you can't afford still names the upkeep.
+  expect(cellOf(3, 'Alliance').textContent).toContain(`You pay ${upkeep} Gold a turn`);
+  // Open Borders costs nothing to keep.
+  expect(cellOf(1, 'OpenBorders').textContent).toContain('Free');
 });
 
 it('a price opens the deal table filled in with it, and Propose deal queues that offer', async () => {
@@ -157,6 +171,31 @@ it('at War, the Peace price opens the deal table on Peace', async () => {
   act(() => (cellOf(1, 'Peace') as HTMLButtonElement).click());
   expect(table()!.querySelector<HTMLButtonElement>('[data-testid=deal-kind-Peace]')!.getAttribute('aria-pressed')).toBe('true');
   expect(table()!.querySelector<HTMLInputElement>('[data-testid=deal-they-give] input')!.value).toBe('40');
+});
+
+it('at War, the deal table says "make Peace first" once, under the agreements it rules out', async () => {
+  await start({ warWith: [1], quotes: (_f, _t, kind) => kind === 'Peace' ? { acceptable: true, gold: -40, affordable: true } : { acceptable: false, gold: 0, affordable: false } });
+  render(true);
+  act(() => tabButton('Quick deals')!.click());
+  act(() => (cellOf(1, 'Peace') as HTMLButtonElement).click());
+  expect(table()!.textContent!.match(/At War: make Peace first\./g)).toHaveLength(1);
+  const why = table()!.querySelector('[data-testid=deal-kinds-why]')!;
+  expect(why.textContent).toBe('At War: make Peace first.');
+  for (const kind of ['OpenBorders', 'Alliance', 'Trade']) {
+    const chip = table()!.querySelector<HTMLButtonElement>(`[data-testid=deal-kind-${kind}]`)!;
+    expect(chip.disabled).toBe(true);
+    expect(chip.getAttribute('aria-describedby')).toBe(why.id);
+  }
+  expect(table()!.querySelector('[data-testid=deal-kind-Peace]')!.hasAttribute('aria-describedby')).toBe(false);
+});
+
+it('at Peace, a reason only one agreement has stays on its own button', async () => {
+  await start({ quotes: () => ({ acceptable: true, gold: 60, affordable: true }) });
+  render(true);
+  act(() => tabButton('Quick deals')!.click());
+  act(() => (cellOf(1, 'Alliance') as HTMLButtonElement).click());
+  expect(table()!.querySelector('[data-testid=deal-kinds-why]')).toBeNull();
+  expect(table()!.querySelector('[data-testid=deal-kind-Peace]')!.textContent).toContain('Already at Peace.');
 });
 
 it('hides unmet empires from the grid and counts them in the footer', async () => {

@@ -40,45 +40,93 @@ pub fn check(
     gold: i32,
     earlier_iron: i32,
 ) -> Result<Breakdown, String> {
-    let u = state.units.get(&unit).ok_or("no such unit")?;
-    let name = data::unit_name_for(state.player(player).faction, u.kind);
+    check_with_supply(state, player, unit, gold, earlier_iron, None)
+}
+
+/// [`check`], reading Iron from one view's counts (`resources::ViewSupply`) when given.
+pub(crate) fn check_with_supply(
+    state: &GameState,
+    player: PlayerId,
+    unit: UnitId,
+    gold: i32,
+    earlier_iron: i32,
+    supply: Option<&crate::resources::ViewSupply>,
+) -> Result<Breakdown, String> {
+    check_with_supply_reason(state, player, unit, gold, earlier_iron, supply)
+}
+
+/// [`check_with_supply`], worded or not (`economy::Reason`) so decision views skip formatting
+/// and the uncached shortage-text map scan.
+pub(crate) fn check_with_supply_reason<R: crate::economy::Reason>(
+    state: &GameState,
+    player: PlayerId,
+    unit: UnitId,
+    gold: i32,
+    earlier_iron: i32,
+    supply: Option<&crate::resources::ViewSupply>,
+) -> Result<Breakdown, R> {
+    let Some(u) = state.units.get(&unit) else {
+        return Err(R::word(|| "no such unit".into()));
+    };
+    let name = || data::unit_name_for(state.player(player).faction, u.kind);
     if data::built_in_siege(u.kind) {
-        return Err(format!(
-            "{name} needs no Siege: it already does full damage to Walls up to level {}.",
-            data::wall_level_label(data::siege_cover(u.kind, None))
-        ));
+        return Err(R::word(|| {
+            format!(
+                "{} needs no Siege: it already does full damage to Walls up to level {}.",
+                name(),
+                data::wall_level_label(data::siege_cover(u.kind, None))
+            )
+        }));
     }
     if !data::can_have_siege(u.kind) {
-        return Err(format!("{name} cannot have Siege"));
+        return Err(R::word(|| format!("{} cannot have Siege", name())));
     }
     if u.siege {
-        return Err(format!("{name} already has Siege"));
+        return Err(R::word(|| format!("{} already has Siege", name())));
     }
     if data::siege_tier(&state.player(player).techs) == 0 {
-        return Err(format!(
-            "Siege needs {}",
-            data::tech_name(TechId::Mathematics)
-        ));
+        return Err(R::word(|| {
+            format!("Siege needs {}", data::tech_name(TechId::Mathematics))
+        }));
     }
     if state.map.get(u.pos).and_then(|t| t.owner) != Some(player) {
-        return Err("Siege is equipped only in your own territory".into());
+        return Err(R::word(|| {
+            "Siege is equipped only in your own territory".into()
+        }));
     }
     let price = price(state, player, u.kind);
     if price.total > 0 && gold < price.total {
-        return Err(format!("Siege costs {} Gold, you have {gold}", price.total));
+        return Err(R::word(|| {
+            format!("Siege costs {} Gold, you have {gold}", price.total)
+        }));
     }
-    if let Some(reason) = iron_blocker(state, player, earlier_iron) {
-        return Err(format!(
-            "Siege: {}",
-            crate::rules::units::lowercase_first(&reason)
-        ));
+    if iron_blocker_reason::<crate::economy::Blocked>(state, player, earlier_iron, supply).is_some()
+    {
+        return Err(R::word(|| {
+            let text = iron_blocker(state, player, earlier_iron, supply).unwrap_or_default();
+            format!("Siege: {}", crate::rules::units::lowercase_first(&text))
+        }));
     }
     Ok(price)
 }
 
 /// Why no Iron can be spared for one more Siege unit (`None` when Siege uses none, or one is
 /// spare after `earlier` others in the same order list).
-pub fn iron_blocker(state: &GameState, player: PlayerId, earlier: i32) -> Option<String> {
+pub(crate) fn iron_blocker(
+    state: &GameState,
+    player: PlayerId,
+    earlier: i32,
+    supply: Option<&crate::resources::ViewSupply>,
+) -> Option<String> {
+    iron_blocker_reason(state, player, earlier, supply)
+}
+
+fn iron_blocker_reason<R: crate::economy::Reason>(
+    state: &GameState,
+    player: PlayerId,
+    earlier: i32,
+    supply: Option<&crate::resources::ViewSupply>,
+) -> Option<R> {
     let need = crate::resources::siege_need()?;
-    crate::resources::shortage_after_orders(state, player, need, earlier)
+    crate::resources::shortage_after_with_supply(state, player, need, None, earlier, supply)
 }

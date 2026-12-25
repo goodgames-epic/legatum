@@ -29,6 +29,8 @@
 .game .refined-unit-panel .act-wrap > .tip-trigger { gap: 0; }
 .game .refined-unit-panel .act-pair { flex: none; gap: 8px; }
 .game .refined-unit-panel .act-pair .act-wrap { flex: 1 1 auto; }
+/* One height across the row, whichever button is the filled one. */
+.game .refined-unit-panel .act-pair .act-wrap > .tip-trigger { flex: 1; }
 .game .refined-unit-panel .act-pair .act { background: var(--field); border: 1px solid var(--rule-2); box-shadow: none; width: 100%; padding: 6px; }
 .game .refined-unit-panel .act-pair .act-wrap:last-child .act { background: transparent; border-color: var(--rule); }
 .game .refined-unit-panel .act-pair .act.primary { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-ink); }
@@ -73,7 +75,7 @@
 .game .refined-unit-panel .unit-badge.painted img { object-fit: contain; }
 
 .game .refined-unit-panel .act-pair .act-wrap:last-child { flex: 1 1 auto; }
-/* A damaged unit adds Heal beside Fortify; Skip this turn drops to its own full row so no label is clipped at 1000x600. */
+/* A damaged unit adds Heal beside Fortify; Skip this turn drops to its own full row. In short windows all three share one row (below). */
 .game .refined-unit-panel .act-pair.has-heal { flex-wrap: wrap; }
 .game .refined-unit-panel .act-pair.has-heal .act-wrap { flex: 1 1 0; }
 .game .refined-unit-panel .act-pair.has-heal .act-wrap:last-child { flex: 1 1 100%; }
@@ -104,6 +106,8 @@
   .game .refined-unit-panel .improve-reason { line-height: 1.3; margin: 2px 0 0; }
   .game .refined-unit-panel .act-needs { row-gap: 0; }
   .game .refined-unit-panel .act-pair .act { padding: 4px; min-height: 28px; gap: 4px; white-space: nowrap; }
+  /* Skip on its own row under Heal sits as close as the other rows. */
+  @media (pointer: fine) { .game .refined-unit-panel .act-pair.has-heal { row-gap: 3px; } }
   .game .refined-unit-panel .unit-orders { gap: 3px; }
   .game .refined-unit-panel .act-pair .action-icon { display: none; }
   .game .refined-unit-panel .act-pair .kbd { font-size: 9px; padding: 1px 3px; }
@@ -114,10 +118,21 @@
 @media (min-width: 961px) and (pointer: fine), (min-width: 961px) and (max-height: 700px) {
   .game .left-dock:has(> .refined-unit-panel) { bottom: var(--lens-bottom, 16px); }
   .game:has(.left-dock > .refined-unit-panel) .minimap { left: calc(16px + var(--dock-width, 352px) + 12px); }
+  /* A report covers the shifted minimap up to 1411 px, as beside a city panel (minimap.css): hide it, never leave a strip. */
+  @media (max-width: 1411px) {
+    .game:not(.desk-game):has(.report):has(.left-dock > .refined-unit-panel) .minimap { visibility: hidden; }
+  }
 }
 @media (min-width: 961px) and (max-height: 700px) {
   .game .refined-unit-panel .actions { gap: 2px; }
   .game .refined-unit-panel .unit-movement-actions:has(> :nth-child(2)) { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  /* With a bow there are three: a wrapping row (see the promotion rules below). */
+  .game .refined-unit-panel .unit-movement-actions:has(> :nth-child(3)) { display: flex; flex-wrap: wrap; gap: 4px; }
+  /* A damaged land unit: Fortify, Heal and Skip share one row. Touch keeps its own wrapping row (touch.css). */
+  @media (pointer: fine) {
+    .game .refined-unit-panel:not([data-testid='air-wing']) .act-pair.has-heal { flex-wrap: nowrap; gap: 4px; }
+    .game .refined-unit-panel:not([data-testid='air-wing']) .act-pair.has-heal .act-wrap, .game .refined-unit-panel:not([data-testid='air-wing']) .act-pair.has-heal .act-wrap:last-child { flex: 1 1 auto; }
+  }
 }
 .game .refined-unit-panel .act[aria-expanded='true'] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
 
@@ -166,9 +181,38 @@
 .game .refined-unit-panel .promote-choice-name { font: 700 12px/1.2 var(--sans); }
 .game .refined-unit-panel .promote-choice-effect { font: 400 10.5px/1.25 var(--sans); color: var(--ink-2); }
 .game .refined-unit-panel .promote-choice.active .promote-choice-effect { color: var(--primary-sub); }
+/* Two short facts share a line when both fit: the owner with "Name unit", the level with the chosen promotions. */
+.game .refined-unit-panel .up-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+.game .refined-unit-panel .up-line > .up-perks { flex: 1 1 100px; }
+.game .refined-unit-panel .up-line > .up-rename-form { flex: 1 1 100%; margin: 5px 0; }
+/* The level sits under the name, clear of its descenders. */
+.game .refined-unit-panel .up-kind-row { row-gap: 3px; }
+/* A promotion waiting is the panel's tallest state: Move and Auto-explore share a row, as in short windows. */
+.game .refined-unit-panel .actions:has(> .unit-promote) { gap: 6px; }
+.game .refined-unit-panel .actions:has(> .unit-promote) > .unit-movement-actions:has(> :nth-child(2)) { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+/* A unit with a bow: Move, Auto-explore and Ranged Attack share a row while their labels fit, in short windows and while a
+   promotion waits. A longer label ("Cancel targeting", "Stop auto-explore") sends the last button to a row of its own. */
+.game .refined-unit-panel .actions:has(> .unit-promote) > .unit-movement-actions:has(> :nth-child(3)) { display: flex; flex-wrap: wrap; gap: 4px; }
+.game .refined-unit-panel .unit-movement-actions:has(> :nth-child(3)) > .act-wrap { flex: 1 1 auto; }
+.game .refined-unit-panel .unit-movement-actions:has(> :nth-child(3)) > .act-wrap > .tip-trigger { flex: 1; }
+.game .refined-unit-panel .unit-movement-actions:has(> :nth-child(3)) .act { width: 100%; justify-content: center; white-space: nowrap; padding-left: 6px; padding-right: 6px; gap: 4px; }
 @media (max-height: 700px) {
-  .game .refined-unit-panel .unit-promote { padding: 5px 6px; gap: 4px; }
-  .game .refined-unit-panel .promote-choice { padding: 4px 6px; }
+  .game .refined-unit-panel .unit-promote { padding: 3px 6px 4px; gap: 2px; }
+  .game .refined-unit-panel .promote-choice { padding: 3px 6px; gap: 0; }
+  /* The longer effect takes the room the shorter one leaves, so "+15% attack against units" stays on one line. */
+  .game .refined-unit-panel .promote-choices { grid-template-columns: repeat(2, minmax(0, auto)); }
+  .game .refined-unit-panel .actions:has(> .unit-promote) { gap: 2px; }
+  /* The rows name themselves ("Upgrade to…", "Siege"), so the heading gives its line to them. */
+  .game .refined-unit-panel .actions:has(> .unit-promote) .unit-improve h3 { display: none; }
+  /* What can't be done now folds to its reason, which names it: a blocked Upgrade, Siege or Retire comes back once the promotion is chosen. */
+  .game .refined-unit-panel:not([data-testid='air-wing']) .actions:has(> .unit-promote) :is(.improve-row.blocked, .unit-retire > .blocked > .tip-trigger) { display: none; }
+  .game .refined-unit-panel .actions:has(> .unit-promote) > .unit-retire .act-reason { margin: 2px 0 0; line-height: 1.3; }
+  .game .refined-unit-panel .unit-panel-body:has(.unit-promote) > .up-hints { margin-top: 2px; }
+  /* As small as a promotion's effect: "Full damage to Walls up to level III" stays on one line. */
+  .game .refined-unit-panel .improve-copy small { font-size: 10.5px; }
+  /* A unit with a bow has a fourth figure: all four share the row instead of starting another. */
+  .game .left-dock .refined-unit-panel .up-stats:has(> .up-stat ~ .up-stat ~ .up-stat ~ .up-stat ~ .up-stat):not(:has(> .up-stat-wide)) { grid-template-columns: repeat(4, auto); justify-content: stretch; column-gap: 7px; }
+  .game .left-dock .refined-unit-panel .up-stat b { white-space: nowrap; }
 }
 
 /* Level-3+ veteran unit name and minimal inline rename affordance. */

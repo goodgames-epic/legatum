@@ -151,12 +151,19 @@ for (const size of SIZES) {
 }
 
 for (const size of SIZES) {
-  test(`strategic screens occupy the full viewport at ${size.width}`, async ({ page }) => {
+  test(`the victory race fills the window; Cities and Diplomacy are centred frames inside it at ${size.width}`, async ({ page }) => {
     await page.setViewportSize(size); await load(page); await page.keyboard.press('Escape');
     for (const [state, selector, name] of [['citiesOpen', 'dialog.co-sheet', 'cities'], ['vpExpanded', 'dialog.vh-sheet', 'victory'], ['diplomacyOpen', 'dialog.diplomacy-takeover', 'diplomacy']] as const) {
       await page.evaluate((key) => (window as unknown as GameWindow).legatum.setState({ [key]: true }), state);
       const surface = page.locator(selector); await expect(surface).toBeVisible();
-      expect(await surface.boundingBox()).toEqual({ x: 0, y: 0, ...size });
+      const box = (await surface.boundingBox())!;
+      if (name === 'victory') expect(box).toEqual({ x: 0, y: 0, ...size });
+      else {
+        expect(box.x, `${name} left edge`).toBeGreaterThan(0);
+        expect(box.y, `${name} top edge`).toBeGreaterThan(0);
+        expect(Math.abs(box.x * 2 + box.width - size.width), `${name} centred across`).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.y * 2 + box.height - size.height), `${name} centred down`).toBeLessThanOrEqual(1);
+      }
       await shot(page, size, `05-${name}`);
       await page.keyboard.press('Escape'); await expect(surface).toHaveCount(0);
     }
@@ -182,5 +189,31 @@ for (const size of SIZES) {
     expect(heads.length).toBeGreaterThan(30);
     expect(heads.filter((h) => h.lines !== 1 || h.cut > 1)).toEqual([]);
     await shot(page, size, '06-long-names-queued');
+  });
+}
+
+for (const size of SIZES) {
+  test(`Clear goal keeps the keyboard on the selected technology at ${size.width}x${size.height} (#2807)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await load(page, []);
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().editOrders((o) => [...o, { type: 'SetResearchGoal', tech: 'Gunpowder' }], 'queue'));
+    const goal = page.getByTestId('tree-goal');
+    await goal.scrollIntoViewIfNeeded();
+    await shot(page, size, 'goal');
+    const selected = await page.locator('.tree-inspector').getAttribute('data-tech');
+    // Return presses a control reached with Tab (gameplayKeys.ts), so get there as a keyboard player does.
+    const clear = goal.getByRole('button', { name: 'Clear goal' });
+    for (let i = 0; i < 30 && !(await clear.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
+    await expect(clear).toBeFocused();
+    // Browsing another era first: the technology that gets the focus must come back into view.
+    const node = page.locator(`.tree-node[data-tech="${selected}"]`);
+    await node.evaluate((el) => { for (let a = el.parentElement; a; a = a.parentElement) a.scrollLeft = 3000; });
+    await expect(node).not.toBeInViewport();
+    await page.keyboard.press('Enter');
+    await expect(goal).toHaveCount(0);
+    expect((await plan(page)).goal ?? null).toBeNull();
+    await expect(node).toBeFocused();
+    await expect(node).toBeInViewport();
+    await shot(page, size, 'goal-cleared');
   });
 }

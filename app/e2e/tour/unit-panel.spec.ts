@@ -1,4 +1,5 @@
 // The unit action panel's five common states, served from the real build and core view.
+import type { Locator } from '@playwright/test';
 import { test, expect } from '../fixtures';
 import { showMapOptions } from '../overlayHelpers';
 import { coreFixture } from '../../src/test/coreFixture';
@@ -6,9 +7,16 @@ import { improvementCity } from '../../src/test/improvementsFixture';
 import { spawnUnit, refreshVision } from '../../src/test/fixtureEngine';
 import { ring, tileIndex } from '../../src/hex';
 import { callToArmsCoreSave } from '../../src/test/allianceFixture';
+import type { VeteranPerk } from '../../src/types';
 import { SIZES, loadFixture, selectThing, shot, expectReasonsFit, type GameWindow } from './helpers';
 
 const cases = ['fresh', 'upgrade-available', 'resource-blocked', 'siege-available', 'aircraft', 'aircraft-upgrade'] as const;
+/** The perks each kind has taken by its second and third promotion (core `promotion::tier_choices`). */
+const LADDERS: Record<string, VeteranPerk[]> = {
+  Spearman: ['Bulwark', 'HoldTheLine'], Archer: ['Volley', 'Overwatch'], Horseman: ['Charge', 'HeavyArmour'], Fighter: ['Dogfighter', 'PrecisionBombing'],
+};
+const TIER_XP = [16, 46, 90];
+const overflow = (panel: Locator) => panel.locator('.unit-panel-body').evaluate((body) => body.scrollHeight - body.clientHeight);
 const baseline = process.env.UNIT_PANEL_BASELINE === '1';
 for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
   test.use({ viewport: { width: size.width, height: size.height } });
@@ -170,6 +178,84 @@ for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
       await expect.poll(() => page.evaluate(() => (window as unknown as GameWindow).legatum.getState().orders[0].some((o) => o.type === 'SkipUnit'))).toBe(true);
     }
   });
+  // A promotion waiting is the panel's tallest state: the picker stands above the orders, and all Iron is in use.
+  for (const [kind, ladder] of Object.entries(LADDERS)) test(`promotion waiting: ${kind}`, async ({ page }) => {
+    for (const tier of [1, 2, 3]) {
+      const s = improvementCity({ techs: ['Mathematics', 'IronWorking'] });
+      s.players[0].faction = 'Sparta';
+      s.units = s.units.filter((u) => u.owner !== 0);
+      const at = ring(s.cities[0].pos, 1);
+      const promoted = { xp: TIER_XP[tier - 1], promotions: ladder.slice(0, tier - 1) };
+      const unit = kind === 'Fighter' ? null : Object.assign(spawnUnit(s, 0, kind as 'Spearman', at[1], false), promoted);
+      for (const pos of [at[2], at[4]]) spawnUnit(s, 0, 'Phalangite', pos, false);
+      refreshVision(s);
+      let save = coreFixture(s);
+      if (!unit) save = save.replace(/"next_unit_id":\d+/, '"next_unit_id":901')
+        .replace(/^\{/, `{"aircraft":[${JSON.stringify({ id: 900, kind, city: s.cities[0].id, hp: 100, ...promoted })}],`);
+      await loadFixture(page, save, s.turn);
+      if (unit) await selectThing(page, 'unit', unit.id);
+      else await page.evaluate(() => {
+        const st = (window as unknown as GameWindow).legatum.getState();
+        st.set({ techOpen: false }); st.select({ kind: 'air', id: 900 }, true);
+      });
+      const panel = page.locator('.unit-panel');
+      await expect(panel.getByTestId('veteran-promotion-picker')).toContainText(`Tier ${tier}`);
+      await expectReasonsFit(page);
+      await page.mouse.move(20, 25);
+      await shot(page, size, `promotion-${kind.toLowerCase()}-${tier}`);
+      const fit = await panel.evaluate((el) => {
+        const body = el.querySelector('.unit-panel-body')!, head = el.querySelector('.up-head')!;
+        return { body: body.scrollHeight - body.clientHeight, head: head.scrollHeight - head.clientHeight, width: el.scrollWidth - el.clientWidth,
+          parts: [...el.querySelectorAll('.up-head, .up-stats, .actions > *, .up-hints')].map((e) => `${e.className} ${Math.round(e.getBoundingClientRect().height)}`) };
+      });
+      // Move, Auto-explore and Ranged Attack share a row while their labels fit. With a longer label none is cut, runs past
+      // the body or under its neighbour: the last button takes a row of its own.
+      const crowded = () => panel.evaluate((el) => {
+        const body = el.querySelector('.unit-panel-body')!;
+        const row = [...el.querySelectorAll('.unit-movement-actions .act')].map((b) => ({ text: b.textContent, box: b.getBoundingClientRect(), cut: b.scrollWidth > b.clientWidth + 1 }));
+        const bad = row.filter((b, i) => b.cut || b.box.right > body.getBoundingClientRect().right - 11 || (i > 0 && b.box.left < row[i - 1].box.right - 0.5 && b.box.top < row[i - 1].box.bottom - 0.5)).map((b) => b.text);
+        return body.scrollWidth > body.clientWidth + 1 ? [...bad, 'the body scrolls sideways'] : bad;
+      });
+      expect.soft(await crowded(), `${kind} tier ${tier}: the Move row at rest`).toEqual([]);
+      if (kind === 'Archer' && tier === 1) for (const label of ['Move', 'Ranged Attack', 'Auto-explore']) {
+        await panel.locator('.unit-movement-actions .act', { hasText: label }).click();
+        await page.mouse.move(20, 25);
+        expect.soft(await crowded(), `the Move row after ${label}`).toEqual([]);
+        expect.soft(await overflow(panel), `the panel fits after ${label}`).toBeLessThanOrEqual(1);
+        await shot(page, size, `promotion-archer-1-${label.split(' ')[0].toLowerCase()}`);
+        if (label !== 'Auto-explore') await page.keyboard.press('Escape');
+      }
+      for (const over of ['body', 'head', 'width'] as const) expect.soft(fit[over], `${kind} tier ${tier} ${over} fits (${JSON.stringify(fit)})`).toBeLessThanOrEqual(1);
+    }
+  });
+  // A damaged unit adds Heal: in a short window its three idle orders share one row.
+  for (const [kind, short] of [['Spearman', 'Iron'], ['Archer', 'Iron'], ['Spearman', 'Gold']] as const) test(`promotion waiting: damaged ${kind}, short of ${short}`, async ({ page }) => {
+    const s = improvementCity({ techs: ['Mathematics', 'IronWorking'] });
+    s.players[0].faction = 'Sparta';
+    s.units = s.units.filter((u) => u.owner !== 0);
+    const at = ring(s.cities[0].pos, 1);
+    const unit = Object.assign(spawnUnit(s, 0, kind, at[1], false), { hp: 60, xp: TIER_XP[0] });
+    if (short === 'Gold') s.players[0].gold = 0;
+    else for (const pos of [at[2], at[4]]) spawnUnit(s, 0, 'Phalangite', pos, false);
+    refreshVision(s);
+    await loadFixture(page, coreFixture(s), s.turn);
+    await selectThing(page, 'unit', unit.id);
+    const panel = page.locator('.unit-panel');
+    await expect(panel.getByTestId('veteran-promotion-picker')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Heal' })).toBeVisible();
+    await expectReasonsFit(page);
+    await page.mouse.move(20, 25);
+    await shot(page, size, `promotion-damaged-${kind.toLowerCase()}${short === 'Gold' ? '-gold' : ''}`);
+    const fit = await panel.evaluate((el) => {
+      const body = el.querySelector('.unit-panel-body')!;
+      const orders = [...el.querySelectorAll<HTMLElement>('.unit-orders .act-pair .act')];
+      return { body: body.scrollHeight - body.clientHeight, rows: new Set(orders.map((b) => Math.round(b.getBoundingClientRect().top))).size,
+        clipped: orders.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent) };
+    });
+    expect(fit.clipped).toEqual([]);
+    if (size.height === 600) expect(fit.rows, 'Fortify, Heal and Skip share a row').toBe(1);
+    expect(fit.body, `a damaged unit fits (${JSON.stringify(fit)})`).toBeLessThanOrEqual(1);
+  });
   test('queued Siege and aircraft upgrades reduce the next land upgrade treasury', async ({ page }) => {
     const s = improvementCity({ techs: ['Mathematics', 'IronWorking', 'Feudalism', 'Electricity', 'AutonomousSystems', 'JetEngines', 'StealthTechnology'] });
     s.units = s.units.filter((u) => u.owner !== 0);
@@ -198,10 +284,10 @@ for (const size of SIZES) test.describe(`unit panel ${size.name}`, () => {
     });
     expect(amounts.errors).toEqual([]);
     expect(amounts.orders.map((o) => o.type)).toEqual(['UpgradeSiege', 'UpgradeAircraft']);
-    await expect(page.locator('.gold-stat [data-celebration-counter="gold"]')).toContainText(String(amounts.reduced));
+    await expect(page.locator('.gold-stat [data-celebration-counter="gold"]')).toContainText(amounts.reduced.toLocaleString('en-US'));
     const row = page.locator('.unit-panel .improve-row').filter({ hasText: 'Upgrade to' });
     await row.getByRole('button', { name: 'Show explanation' }).click();
-    await expect(page.locator('.tip-bubble.tip-pinned')).toContainText(`Treasury: ${amounts.reduced} Gold`);
+    await expect(page.locator('.tip-bubble.tip-pinned')).toContainText(`Treasury: ${amounts.reduced.toLocaleString('en-US')} Gold`);
     await page.mouse.move(5, size.height / 2);
     await shot(page, size, 'queued-siege-air-next-upgrade');
   });

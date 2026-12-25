@@ -22,9 +22,9 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 .m-plq.warn { border-color: var(--bad); box-shadow: 0 0 0 2px var(--bad), var(--m-float); }
 .m-tiny { display: none; }
 /* Switzerland's Reserve on the treasury plaque (shell/Hud.tsx): the target muted after the figure, the share a gold
-   hairline under it, and a green ring once held (a bankruptcy warning's red ring still wins). */
+   hairline on a faint track under it, and a green ring once held (a bankruptcy warning's red ring still wins). */
 .m-treasury .m-of { margin-left: -4px; color: var(--ink-2); font-weight: 500; }
-.m-hoard-line { position: absolute; left: 31px; bottom: 5px; width: calc((100% - 41px) * var(--m-done, 0%) / 100%); height: 2px; border-radius: 1px; background: var(--y-gold); pointer-events: none; }
+.m-hoard-line { position: absolute; left: 31px; bottom: 5px; right: 10px; height: 2px; border-radius: 1px; background: linear-gradient(to right, var(--y-gold) var(--m-done, 0%), var(--rule) 0); pointer-events: none; }
 .m-treasury.held:not(.warn) { border-color: var(--good); box-shadow: 0 0 0 1px var(--good), var(--m-float); }
 .m-treasury.held .m-hoard-line { background: var(--good); }
 .m-reserve-rule { margin: 4px 0 2px; font: 500 13px/1.35 var(--sans); color: var(--ink); }
@@ -45,6 +45,9 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 .m-badge { position: absolute; right: -4px; bottom: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--ink); color: var(--panel);
   font: 700 11px/18px var(--sans); text-align: center; font-variant-numeric: lining-nums tabular-nums; }
 .m-badge.alert { background: var(--accent); color: var(--spend-ink); top: -4px; bottom: auto; }
+/* A city of yours is ringed on the world map: the dot wears its ring's colour (red, or amber for an army closing). */
+.m-med .m-map-dot { position: absolute; top: -2px; right: -2px; width: 12px; height: 12px; border-radius: 50%; background: #c1271b; box-shadow: 0 0 0 1.5px var(--m-paper); }
+.m-med .m-map-dot.approach { background: #b8651d; }
 .m-badge.free { right: -8px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--y-gold); color: var(--spend-ink); font: 700 12px/20px var(--sans); }
 /* At 360 px of screen and narrower (the row is 344 px at 360, 359 px at 375) the race pill never squeezes: the
    Reserve's /5k goes first (its hairline, ring and slip stay). */
@@ -55,9 +58,27 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 @container (max-width: 360px) {
   .m-top:has(.m-race.hold) .m-treasury .m-of { display: none; }
 }
-/* Blitz adds the turn counter: at 375 the Reserve's /5k gives way so the score never covers the treasury. */
-@container (max-width: 380px) {
+/* Blitz adds the turn counter: at 446 px of screen and narrower (the row is the screen less 16 px)
+   the Reserve's /5k gives way so the score never covers the treasury. */
+@container (max-width: 430px) {
   .m-top:has(.m-limit) .m-treasury .m-of { display: none; }
+  /* The score and rank say what the pill is: they never squeeze, and the laurel gives them its room. */
+  .m-top:has(.m-limit) .m-race { flex-shrink: 0; }
+  .m-top:has(.m-limit) .m-race > .icon { display: none; }
+  .m-top:has(.m-limit) .m-grow { margin-left: -6px; }
+  .m-top:has(.m-limit) .m-plq:not(.hold) { padding: 0 8px; }
+  /* A hold, in any game: its countdown matters more than the income, the exact Gold and Blitz's turn limit. */
+  .m-top:has(.m-race.hold) :is(.m-treasury:has(.m-tiny) .m-inc, .m-full, .m-limit .m-of), .m-race.hold > .icon { display: none; }
+  .m-top:has(.m-race.hold) .m-tiny { display: inline; }
+  .m-race.hold { flex-shrink: 0; }
+}
+@container (max-width: 365px) {
+  .m-top:has(.m-limit) .m-treasury .m-inc { display: none; }
+  .m-top:has(.m-limit) .m-race.hold { gap: 4px; padding: 0 8px 0 5px; font-size: 13px; }
+}
+@container (max-width: 350px) {
+  /* A hold's countdown stands in for the turn counter: there is no room for both. */
+  .m-top:has(.m-race.hold) .m-limit { display: none; }
 }
 @container (max-width: 330px) {
   .m-plq { padding: 0 8px; }
@@ -65,9 +86,16 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
   .m-race { flex-shrink: 0; }
   .m-race.hold { gap: 4px; padding: 0 8px 0 5px; font-size: 13px; }
   .m-race.hold .m-seal { width: 20px; height: 20px; }
+  .m-top:has(.m-limit) :is(.m-race:not(.hold), .m-limit) { padding: 0 7px; font-size: 13px; }
   .m-treasury { gap: 4px; }
   .m-treasury .m-inc, .m-full { display: none; }
   .m-tiny { display: inline; }
+}
+/* Blitz at 320 px: the five instruments stand 4 px apart, and none loses a figure. */
+@container (max-width: 310px) {
+  .m-top:has(.m-limit) > :is(.m-race, .m-limit, .m-research, .m-menu-slot) { margin-left: -2px; }
+  .m-top:has(.m-limit) :is(.m-race:not(.hold), .m-limit) { padding: 0 6px; }
+  .m-top:has(.m-limit) .m-treasury { gap: 3px; padding: 0 7px; }
 }
 
 /* The menu medallion opens the menu sheet (mobile/sheets/MenuSheet.tsx). */
@@ -91,7 +119,12 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 .m-readout-in { position: relative; display: inline-flex; align-items: center; gap: 5px; }
 .m-readout-in::after { content: ''; position: absolute; left: 21px; bottom: -3px; width: calc((100% - 21px) * var(--m-done, 0%) / 100%); max-width: calc(100% - 21px); height: 2px; border-radius: 1px; background: var(--ink-2); }
 .m-alarm { left: var(--m-alarm-left, 48px); top: calc(var(--m-top) + 50px); height: 32px; max-width: calc(100% - 56px); border-radius: 16px; padding: 0 12px 0 8px; display: inline-flex; align-items: center; gap: 6px;
-  background: var(--accent); border-color: var(--accent); color: var(--spend-ink); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  background: var(--accent); border-color: var(--accent); color: var(--spend-ink); font-weight: 600; font-size: 13px; white-space: nowrap; cursor: pointer; }
+/* An army closing on a city: the desktop card's amber (ui/siege.css). The rings' lighter one is too pale for this text. */
+.m-alarm.approach { background: var(--y-production); border-color: var(--y-production); }
+/* A long city name gives way; the count of other cities never does. */
+.m-alarm-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.m-alarm-more { flex: none; margin-left: -2px; }
 .m-alarm::before { content: ''; position: absolute; inset: -6px 0; }
 /* A faction readout (the Swiss Reserve, Egypt's Tomb) heads the rail: the alarm sits under it, never over it. */
 .m-extras:empty { display: none; }
@@ -130,6 +163,10 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 .m-th { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .m-th.art { padding-left: 76px; }
 .m-th h2 { font: 600 22px/1 var(--display); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* A long unit name (Autonomous Armour, a veteran's name) wraps at 320 px instead of being cut. */
+.m-unit .m-th h2 { white-space: normal; overflow: visible; line-height: 1.1; text-wrap: balance; overflow-wrap: anywhere; }
+/* Above the stats' own tap areas: with four stats the last one reaches under the × at 320 px and took part of its taps. */
+.m-unit .m-th .m-x { align-self: flex-start; position: relative; z-index: 1; }
 .m-x { width: 36px; height: 36px; margin: -6px -8px -6px 0; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); background: none; border: 0; flex: none; cursor: pointer; }
 .m-x::before { content: ''; position: absolute; width: 44px; height: 44px; }
 .m-stats { display: flex; align-items: center; gap: 12px; min-height: 24px; font-size: 13px; }
@@ -145,15 +182,18 @@ button.m-fl, .m-fl button { -webkit-tap-highlight-color: transparent; touch-acti
 .m-pips i.o { background: none; box-shadow: inset 0 0 0 1px var(--ink-2); }
 .m-line { font-size: 13px; line-height: 1.3; margin: 6px 0 0; color: var(--ink-2); }
 .m-line.warn { color: var(--bad); font-weight: 600; }
+.m-line.closing { color: var(--y-production); font-weight: 600; }
 .m-orbs { display: flex; justify-content: space-around; align-items: flex-start; gap: 2px; margin-top: 10px; }
 .m-orb { flex: 1 1 0; min-width: 0; max-width: 76px; padding: 0; border: 0; background: none; color: var(--ink); text-align: center; font: 600 12px/1.15 var(--sans); cursor: pointer; }
+/* A column is never narrower than its longest word ("Mechanised" at 320 px): the others give up the room. It outranks touch.css's 44 px. */
+:root:root:root .m-orb { min-width: min-content; }
 .m-orb u { display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto 4px; border-radius: 50%; border: 1px solid var(--ink); background: var(--m-paper); text-decoration: none; }
 .m-orb.pri u { background: var(--primary-bg); color: var(--primary-ink); box-shadow: inset 0 0 0 2px var(--primary-bg), inset 0 0 0 3px var(--primary-rule); }
 .m-orb.on u { box-shadow: inset 0 0 0 2px var(--ink); }
 .m-orb.danger { color: var(--bad); } .m-orb.danger u { border-color: var(--bad); }
 .m-orb:disabled { color: var(--muted); cursor: default; }
 .m-orb:disabled u { border: 1px dashed var(--rule-2); color: var(--rule-2); background: none; }
-.m-orb small { display: block; font-weight: 500; font-size: 12px; color: var(--bad); }
+.m-orb small { display: block; font-weight: 500; font-size: 12px; }
 .m-orb small.sub { color: var(--ink-2); font-variant-numeric: lining-nums tabular-nums; }
 .m-aim { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .m-aim p { flex: 1; margin: 0; font-weight: 600; font-size: 14px; line-height: 1.2; }
@@ -211,6 +251,8 @@ div.m-row { cursor: default; }
 .m-emblem.good { box-shadow: inset 0 0 0 2px var(--good); color: var(--good); }
 .m-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .m-row-line b { font-weight: 700; }
+/* A health or Walls change stays on one line ("−41 health"). */
+.m-rrow .m-row-line b { white-space: nowrap; }
 .m-row-text small { font-size: 12.5px; color: var(--ink-2); line-height: 1.25; }
 .m-row.alarm .m-row-line { color: var(--bad); }
 .m-chev { transform: rotate(-90deg); color: var(--ink-2); flex: none; }
@@ -233,7 +275,7 @@ div.m-row { cursor: default; }
 .m-stepper .m-x:disabled { color: var(--rule-2); }
 .m-emblem .rm-numeral { font: 600 15px/1 var(--display); }
 .m-emblem .rm-wonder { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
-.m-stepper .m-x:disabled svg { color: inherit; }
+.m-stepper .m-x:disabled .icon { color: inherit; }
 
 /* The orders given: one line per order, its × at the right in a 44 px target, text in line with the row text above. */
 .m-order-list { list-style: none; margin: 0 0 6px; padding: 0 0 0 50px; }
@@ -249,6 +291,8 @@ div.m-row { cursor: default; }
 .m-menu-who { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .m-menu-who h2 { font: 600 26px/1 var(--display); margin: 0 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-menu-who .m-mut { overflow: hidden; text-overflow: ellipsis; }
+/* How the game is kept wraps: cut off, it loses "keep the game open". */
+.m-menu-who .m-mut:last-child { white-space: normal; text-wrap: balance; }
 .m-menu-head .m-x { align-self: flex-start; margin-top: -4px; }
 .m-row-val { flex: none; font: 700 15px var(--sans); font-variant-numeric: lining-nums tabular-nums; color: var(--ink); }
 .m-menu-sheet .m-row.quiet .m-row-line { color: var(--ink-2); }
@@ -289,12 +333,17 @@ div.m-row { cursor: default; }
 .m-unit-head { display: flex; align-items: center; gap: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); }
 .m-unit-mini { width: 64px; height: 64px; flex: none; object-fit: contain; filter: drop-shadow(0 2px 2px color-mix(in srgb, var(--ink) 40%, transparent)); }
 .m-unit-who { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.m-unit-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
-/* A name wraps rather than cut beside Name unit at 320 px (a veteran's name is long: two lines, then the ellipsis). */
-.m-unit-name h2 { font: 600 26px/1.05 var(--display); margin: 0; min-width: 0; text-wrap: balance; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+/* Beside a name too wide for one row, Name unit takes its own line. */
+.m-unit-name { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; min-width: 0; container-type: inline-size; }
+/* Two lines, then the ellipsis. A very long word (--word: its letters, about 0.45em each) shrinks the name to stay on
+   one line, down to 17px; past that, or in wide capitals, it breaks. iOS 15 has no container units: the name keeps 26px. */
+.m-unit-name h2 { font: 600 26px/1.15 var(--display); margin: 0; min-width: 0; text-wrap: balance; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+@supports (width: 1cqi) { .m-unit-name h2 { font-size: clamp(17px, 100cqi / (var(--word, 1) * 0.45), 26px); } }
 .m-unit-who > .m-mut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-unit-class { cursor: pointer; }
-.m-unit-name .m-rename-btn { flex: none; min-height: 44px; margin: -8px 0; font-size: 13px; }
+.m-unit-page .m-unit-who > .m-mut { white-space: normal; overflow-wrap: anywhere; }
+/* Its 44 px target runs into the head's bottom padding, not into Rename's. */
+.m-unit-class { cursor: pointer; margin-bottom: -8px; }
+.m-unit-name .m-rename-btn { flex: none; min-height: 44px; margin: -8px 0 -2px; font-size: 13px; }
 .m-unit-head .m-x { align-self: flex-start; margin-top: -4px; }
 .m-rename { display: flex; gap: 8px; align-items: center; }
 .m-rename input { flex: 1 1 auto; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--ink); border-radius: 10px; background: var(--tip-bg); color: var(--ink); font: 600 17px var(--sans); }
@@ -315,7 +364,8 @@ div.m-row { cursor: default; }
 .m-unit-record .record-tally { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13.5px; }
 .m-unit-page .m-rows { margin-top: 8px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .m-unit-rules { margin: 10px 0 4px; font-size: 13px; line-height: 1.4; color: var(--ink-2); }
-.m-unit-orbs { padding-top: 10px; justify-content: flex-start; }
+/* A page holds more orders than the tray's five: they go on to a second row, never past the edge. */
+.m-unit-orbs { padding-top: 10px; justify-content: flex-start; flex-wrap: wrap; row-gap: 10px; }
 .m-unit-foot { display: flex; align-items: center; gap: 12px; margin-top: 6px; border-top: 1px solid var(--rule); }
 .m-unit-foot .m-mut { white-space: normal; }
 /* The red link keeps one line (armed, it reads longer); the hint beside it wraps instead. */
@@ -348,6 +398,7 @@ div.m-row { cursor: default; }
 .m-forecast .m-line { margin-top: 4px; }
 .m-forecast .m-aim { margin-top: 6px; }
 .m-why { text-align: left; font-size: 13px; color: var(--ink-2); }
+.m-nobr { white-space: nowrap; }
 
 /* Air tray (trays/AirTray.tsx): the hangar as compact rows, the selected aircraft's answers as orbs. */
 .m-air { padding-top: 2px; }
@@ -355,11 +406,13 @@ div.m-row { cursor: default; }
 .m-hangar > li.on .m-row-art { box-shadow: 0 0 0 2px var(--ink); }
 .m-hangar > li:first-child .m-plane { padding-right: 34px; }
 .m-plane { min-height: 52px; }
-.m-plane .m-row-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-plane .m-row-text small.m-neg { color: var(--bad); }
+/* The first row gives up room to the × too: a long city goes to the next line whole, never losing letters (#2539). */
+.m-plane .m-row-line .m-mut { display: inline-block; white-space: normal; }
 .m-plane .m-row-text small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-/* A narrow tray (320) leaves the status column about 100 px: three lines, so "At Peace with Byzantium and Sparta" fits (#2131). */
+/* A narrow tray (320) leaves the status column about 100 px: four lines, so "At Peace with Switzerland and an unknown empire" fits (#2131, #2805). */
 .m-hangar { container: hangar / inline-size; }
-@container hangar (max-width: 340px) { .m-plane .m-row-text small { -webkit-line-clamp: 3; } }
+@container hangar (max-width: 340px) { .m-plane .m-row-text small { -webkit-line-clamp: 4; } }
 .m-plane-stats { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
 .m-plane-stats .m-meter { width: 36px; }
 .m-hangar > li.m-air-x { position: absolute; top: 8px; right: 0; border: 0; }
@@ -396,6 +449,9 @@ div.m-row { cursor: default; }
 .m-shell[data-bottom='command'] > .m-notes { right: 60px; }
 .m-notes > * { pointer-events: auto; }
 .m-notes > .m-fl { position: relative; }
+/* The loss notice (celebrate/LossesCard.tsx) takes the column's shape, its edge red as a loss strip's. */
+.m-notes > .losses-toast { border: 1px solid var(--bad); border-radius: 16px; background: var(--m-paper); box-shadow: var(--m-float); }
+.m-notes > .losses-toast .losses-toast-x .icon { width: 14px; height: 14px; }
 /* No room above the surface for the whole stack (MobileShell publish): the newest notice alone (#2131). */
 .m-notes[data-newest-only] > :not([data-newest]) { display: none; }
 .m-note { min-height: 38px; border-radius: 19px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 2px 3px 2px 12px; font-weight: 600; font-size: 13px; line-height: 1.3; }

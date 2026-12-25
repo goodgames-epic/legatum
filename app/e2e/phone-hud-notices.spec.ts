@@ -6,6 +6,8 @@
 // in one tap over the Cities list (#2131).
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
+import { coreFixture } from '../src/test/coreFixture';
+import { siegeFixture } from '../src/test/siegeFixture';
 import { setMapSeed } from './mapSeed';
 import type { GameWindow } from './tour/helpers';
 
@@ -14,6 +16,16 @@ const turn = (page: Page) => page.evaluate(() => { const s = (window as unknown 
 type Box = { x: number; y: number; width: number; height: number };
 const apart = (a: Box, b: Box) => a.x >= b.x + b.width - 0.5 || a.x + a.width <= b.x + 0.5 || a.y >= b.y + b.height - 0.5 || a.y + a.height <= b.y + 0.5;
 const box = async (l: Locator) => (await l.boundingBox())!;
+/** A notice rises 12 px into place (kit/mobile.css, m-rise): where it stands is where it comes to rest. */
+const settled = (l: Locator) => l.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)).then(() => undefined));
+/** A colour token as the shell resolves it, to compare with a computed colour. */
+const token = (page: Page, name: string) => page.locator('.m-shell').evaluate((shell, name) => {
+  const probe = shell.appendChild(document.createElement('i'));
+  probe.style.color = `var(${name})`;
+  const c = getComputedStyle(probe).color;
+  probe.remove();
+  return c;
+}, name);
 /** The control at its own centre is the one a tap reaches (nothing covers it). */
 const uncovered = (l: Locator) => l.evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
 /** The smallest font size of any element under `root` that shows text. */
@@ -95,6 +107,63 @@ for (const size of SIZES) test.describe(`phone HUD and notices at ${size.width}Ã
     await expect(page.locator('.tip-bubble:visible')).toContainText('Royal Tomb Â· 6 of 15 turns');
     await expect(page.locator('.tip-bubble:visible')).toContainText('None of your cities builds or grows');
     await page.screenshot({ path: info.outputPath(`tomb-${size.width}.png`) });
+  });
+
+  for (const kind of ['attack', 'approach'] as const) test(`the World map medallion and key say a city's alarm (${kind})`, async ({ page }, info) => {
+    test.setTimeout(120_000);
+    await page.addInitScript((game) => {
+      if (!location.protocol.startsWith('http')) return;
+      localStorage.setItem('legatum.autosave.v1', JSON.stringify({ format: 'legatum-save', version: 1, client: 'wasm', turn: 2, names: ['Ada'], savedAt: new Date().toISOString(), game }));
+      localStorage.setItem('legatum.first-game-hints.v2', JSON.stringify({ enabled: false, seen: [] }));
+    }, coreFixture(siegeFixture(kind === 'attack' ? { fresh: true } : { approach: true }).fixture));
+    await page.goto('/?client=wasm');
+    await page.getByRole('button', { name: /^Continue/ }).tap();
+    await expect(page.locator('.m-shell')).toBeAttached({ timeout: 60_000 });
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
+    // The plate and the city tray say it in the key's words, and the plate shows the city's whole name.
+    const plate = page.getByTestId('mobile-alarm'), said = plate.locator('.m-alarm-text');
+    await expect(said).toHaveText(kind === 'attack' ? 'Waypost Seven under attack' : 'Army closing on Waypost Seven');
+    expect(await said.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+    // Red for a city under attack, amber for an army closing on one, on every surface (#2518).
+    const amber = await token(page, '--y-production');
+    await expect(plate).toHaveCSS('background-color', await token(page, kind === 'attack' ? '--accent' : '--y-production'));
+    expect(await token(page, '--accent')).not.toBe(amber);
+    await page.screenshot({ path: info.outputPath(`plate-${kind}-${size.width}.png`) });
+    await plate.tap();
+    await expect(page.getByTestId('city-alarm')).toHaveCSS('color', kind === 'attack' ? await token(page, '--bad') : amber);
+    await expect(page.getByTestId('city-alarm')).toHaveText(kind === 'attack' ? 'Waypost Seven is under attack' : 'Army closing on Waypost Seven');
+    await page.screenshot({ path: info.outputPath(`city-tray-${kind}-${size.width}.png`) });
+    await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().select(null));
+    const map = page.getByTestId('world-map-button'), dot = page.getByTestId('world-map-alarm');
+    await expect(map).toHaveAccessibleName(kind === 'attack' ? 'World map: 1 city under attack' : 'World map: Army closing on 1 city');
+    await expect(dot).toHaveCSS('background-color', kind === 'attack' ? 'rgb(193, 39, 27)' : 'rgb(184, 101, 29)');
+    await page.screenshot({ path: info.outputPath(`map-dot-${kind}-${size.width}.png`) });
+    await map.tap();
+    const key = page.getByTestId('world-map').locator('.minimap-legend');
+    await expect(key.getByText('Under attack')).toHaveCount(kind === 'attack' ? 1 : 0);
+    await expect(key.getByText('Army closing')).toHaveCount(kind === 'attack' ? 0 : 1);
+    expect(await outside(page)).toEqual([]);
+    await settled(page.getByTestId('world-map'));
+    await page.screenshot({ path: info.outputPath(`world-map-${kind}-${size.width}.png`) });
+  });
+
+  test('in the Lens sheet, Yields on is ticked and framed, never filled like the chosen lens', async ({ page }, info) => {
+    test.setTimeout(120_000);
+    await startTurnOne(page);
+    const open = () => page.locator('.map-lenses .lens-toggle').tap(), sheet = page.locator('.map-lenses[data-open="true"]');
+    await open();
+    await sheet.getByRole('radio', { name: 'Settle', exact: true }).tap();
+    await open();
+    const yields = sheet.getByRole('checkbox', { name: /^Yields/ }), settle = sheet.getByRole('radio', { name: 'Settle', exact: true });
+    const fill = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const off = await fill(yields);
+    await yields.tap();
+    await expect(yields).toBeChecked();
+    await expect(settle).toBeChecked();
+    await page.screenshot({ path: info.outputPath(`lens-settle-yields-${size.width}.png`) });
+    expect(await fill(yields)).toBe(off);
+    expect(await fill(settle)).not.toBe(off);
+    await expect(yields.locator('.overlay-box svg')).toBeVisible();
   });
 
   test('the map tools are medallions; the world map opens as a full-width sheet and Ping needs a teammate', async ({ page }, info) => {
@@ -192,6 +261,8 @@ for (const size of SIZES) test.describe(`phone HUD and notices at ${size.width}Ã
     expect(await uncovered(pinged.getByRole('button', { name: 'Dismiss' }))).toBe(true);
     await page.screenshot({ path: info.outputPath(`ping-over-lens-${size.width}.png`) });
     await lensSheet.getByRole('button', { name: 'Close map options' }).tap();
+    // Closing the sheet hands focus back to its button, which is hidden while the sheet is open.
+    await expect(lens).toBeFocused();
     await pinged.getByRole('button', { name: 'Dismiss' }).tap();
     await expect(pinged).toHaveCount(0);
 
@@ -258,6 +329,7 @@ for (const size of SIZES) test.describe(`phone HUD and notices at ${size.width}Ã
     // The desktop toast is not mounted in the shell.
     await expect(page.locator('.game-error-toast, .toast.decision-notice, .toast.save-notice, .busy')).toHaveCount(0);
     const check = async (what: string) => {
+      await settled(error);
       const e = await box(error);
       // A long refusal is a short plate: two lines at 390, three at the 320 floor.
       expect(e.height, `${what}: a short plate`).toBeLessThanOrEqual(size.width < 360 ? 74 : 58);
@@ -300,6 +372,7 @@ for (const size of SIZES) test.describe(`phone HUD and notices at ${size.width}Ã
       'No city has a free tile for a new wild camp'].entries()) {
       await page.evaluate((error) => (window as unknown as GameWindow).legatum.getState().set({ error }), raw);
       await expect(error).toBeVisible();
+      await settled(error);
       const text = error.locator('.m-note-text');
       const lines = await text.evaluate((el) => Math.round((el.getBoundingClientRect().height - 14) / parseFloat(getComputedStyle(el).lineHeight)));
       expect(lines, `refusal ${i}: lines`).toBeLessThanOrEqual(size.width < 360 ? 3 : 2);
@@ -489,6 +562,13 @@ for (const size of [...SIZES, { width: 360, height: 640 }, { width: 375, height:
       const row = page.locator('.m-top > *');
       for (let i = 0; i + 1 < await row.count(); i++) expect(apart(await box(row.nth(i)), await box(row.nth(i + 1))), `${gold} Gold: top row ${i} apart`).toBe(true);
       await page.locator('.m-top').screenshot({ path: info.outputPath(`hold-${gold}-${size.width}.png`) });
+      // The Reserve's words and figures share one line of the treasury's slip.
+      await treasury.tap();
+      const reserve = page.getByTestId('reserve-note').locator('.bd-row');
+      await expect(reserve).toBeVisible();
+      expect(await reserve.locator('span').first().evaluate((el) => { const r = document.createRange(); r.selectNodeContents(el); return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }), `${gold} Gold: the Reserve's words fit one line`).toBe(1);
+      await page.screenshot({ path: info.outputPath(`treasury-${gold}-${size.width}.png`) });
+      await page.getByRole('button', { name: 'Close breakdown' }).tap();
     }
   });
 });

@@ -24,6 +24,8 @@
 //! on guard at the front. Off unless named. `NAME=CAP:LETTERS` keeps only the listed behaviours
 //! (`r` research, `u` upgrades, `b` Gold buys, `p` production, `g` hold on guard, `m` rebase to
 //! the front, `o` Oil held back), to measure which of them does the work.
+//! `--rival-difficulty easy|normal|hard` (default hard) sets the difficulty of every seat but the
+//! recorded one, to measure what a player meets below Hard.
 //! `--seat-no-strike NAME,...` drops the seat's `AirStrike` orders in the named arms (hybrid mode), to
 //! measure what the seat wins without its Bombers: the floor under any air defence (#2219).
 //!
@@ -77,6 +79,7 @@
 //! that AI seat's public research evidence and shipped threat read each turn. Training cells only.
 use legatum_ai::{AiParams, Brain, OpponentMemory, ScriptedBrain};
 use legatum_core::economy::player_income;
+use legatum_core::kind_set::KindSet;
 use legatum_core::orders::Action;
 use legatum_core::rng::{Rng, purpose};
 use legatum_core::{
@@ -143,6 +146,8 @@ struct Args {
     report: Option<u32>,
     arms: Vec<(String, Option<AiParams>)>,
     hybrid_defend: bool,
+    /// The difficulty the seats other than the recorded one play at (`--rival-difficulty`).
+    rival_difficulty: AiDifficulty,
     /// Read older recorded states through the upgrade (`--accept-rules 49`, `50`, `51`, `52`, `53` or `54`).
     accept: Option<u32>,
     science_trace: Option<(u64, String, PlayerId)>,
@@ -169,6 +174,7 @@ fn parse_args() -> Args {
         salts: 48,
         salt_start: 0,
         seat_arm: SeatArm::Off,
+        rival_difficulty: AiDifficulty::Hard,
         mode: "tape".into(),
         victim: None,
         war_turn: None,
@@ -203,6 +209,14 @@ fn parse_args() -> Args {
             "--storm" => a.storm = v.parse().unwrap(),
             "--report" => a.report = Some(v.parse().unwrap()),
             "--hybrid-defend" => a.hybrid_defend = v == "on",
+            "--rival-difficulty" => {
+                a.rival_difficulty = match v.as_str() {
+                    "easy" => AiDifficulty::Easy,
+                    "normal" => AiDifficulty::Normal,
+                    "hard" => AiDifficulty::Hard,
+                    other => panic!("--rival-difficulty easy|normal|hard, not {other}"),
+                }
+            }
             "--science-trace" => {
                 let fields: Vec<_> = v.split(':').collect();
                 let [salt, arm, observer] = fields.as_slice() else {
@@ -348,11 +362,21 @@ fn salted(seed: u64, salt: u64) -> u64 {
 }
 
 fn brain(state: &GameState, p: PlayerId, params: Option<&AiParams>, salt: u64) -> ScriptedBrain {
+    brain_at(state, p, params, salt, AiDifficulty::Hard)
+}
+
+fn brain_at(
+    state: &GameState,
+    p: PlayerId,
+    params: Option<&AiParams>,
+    salt: u64,
+    difficulty: AiDifficulty,
+) -> ScriptedBrain {
     let seed = salted(legatum_wasm::session::brain_seed(state.setup.seed, p), salt);
     let faction = state.player(p).faction;
     match params {
-        Some(pr) => ScriptedBrain::with_params(faction, seed, p, AiDifficulty::Hard, pr),
-        None => ScriptedBrain::with_difficulty(faction, seed, p, AiDifficulty::Hard),
+        Some(pr) => ScriptedBrain::with_params(faction, seed, p, difficulty, pr),
+        None => ScriptedBrain::with_difficulty(faction, seed, p, difficulty),
     }
 }
 
@@ -381,7 +405,7 @@ struct Recorded {
     /// Indices of his orders this turn that the validator refused in the recorded game too:
     /// he lost them for real, so the hybrid seat drops them instead of handing them to Hard.
     refused_then: BTreeSet<usize>,
-    techs: BTreeSet<TechId>,
+    techs: KindSet<TechId>,
     /// Teams his team was at war with in the recording, now or within `WAR_LOOKAHEAD` turns.
     wars: BTreeSet<legatum_core::TeamId>,
     /// Open proposals in the recorded game: id -> (from team, kind).
@@ -1532,6 +1556,8 @@ struct AirContest {
     seat_strikes_ordered: u32,
     /// The most Bombers the seat based at once.
     seat_bombers_max: u32,
+    /// The most Bombers the seat based at once within 30 turns of learning Air Power.
+    seat_bombers_30t: u32,
     /// Bombers the seat lost in all, and those of them lost with a city that fell that turn
     /// (the rest were shot down).
     seat_bombers_lost: u32,
@@ -1617,6 +1643,12 @@ impl AirContest {
             .filter(|a| next.cities.get(&a.city).is_some_and(|c| c.owner == seat))
             .count() as u32;
         self.seat_bombers_max = self.seat_bombers_max.max(bombers);
+        if self
+            .seat_air_power_turn
+            .is_some_and(|t| next.turn <= t.saturating_add(30))
+        {
+            self.seat_bombers_30t = self.seat_bombers_30t.max(bombers);
+        }
         let fighters = legatum_sim::air_guard::defender_fighters(next, seat);
         self.ai_fighters_max = self.ai_fighters_max.max(fighters);
         self.ai_fighters_end = fighters;
@@ -1644,6 +1676,7 @@ impl AirContest {
         json!({"seat_air_power_turn": since,
             "seat_strikes_ordered": self.seat_strikes_ordered,
             "seat_bombers_max": self.seat_bombers_max,
+            "seat_bombers_30t": self.seat_bombers_30t,
             "seat_bombers_lost": self.seat_bombers_lost,
             "seat_bombers_lost_with_city": self.seat_bombers_lost_with_city,
             "seat_duel_damage_taken": self.seat_duel_damage_taken,
@@ -1840,7 +1873,12 @@ fn play(snap: &Snapshot, args: &Args, arm: &(String, Option<AiParams>), salt: u6
                 args.seat_arm.others_use_arm()
             };
             let params = if use_arm { arm.1.as_ref() } else { None };
-            let mut b = brain(&state, p.id, params, salt);
+            let difficulty = if p.id == seat {
+                AiDifficulty::Hard
+            } else {
+                args.rival_difficulty
+            };
+            let mut b = brain_at(&state, p.id, params, salt, difficulty);
             if let Some(m) = snap.memory.get(&p.id) {
                 b.restore_opponent_memory(m.clone());
             }

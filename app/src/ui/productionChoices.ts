@@ -140,9 +140,10 @@ const turnsText = (n: number) => `${n} turn${n === 1 ? '' : 's'}`;
 
 /**
  * Why an item can't be chosen here yet, in plain words with what fixes it. `short` fits the card;
- * `growth` is the forecast for population gates (null otherwise); `full` is the tooltip.
+ * `growth` is the forecast for population gates (null otherwise); `taken` is what takes the city's surplus Food, when
+ * something does; `full` is the tooltip.
  */
-export function unavailableText(u: UnavailableOption, cityName: string, population: number, growth: Pick<GrowthProgress, 'state' | 'turns'> | null, name: string) {
+export function unavailableText(u: UnavailableOption, cityName: string, population: number, growth: Pick<GrowthProgress, 'state' | 'turns'> | null, name: string, taken?: string) {
   const pop = /population (\d+) \(currently (\d+)\)/.exec(u.reason);
   if (pop) {
     const required = Number(pop[1]);
@@ -150,6 +151,7 @@ export function unavailableText(u: UnavailableOption, cityName: string, populati
     const growthText = turns === null
       ? growth?.state === 'resisting' ? `${cityName} can't grow during resistance`
         : growth?.state === 'starving' ? `${cityName} is starving: work more Food first`
+        : taken ? `${cityName} is not growing: ${taken}`
         : `${cityName} is not growing: work more Food or build something else first`
       : required === population + 1 ? `${cityName} grows to ${required} in ${turnsText(turns)}`
         : `${cityName} has ${population}; next growth in ${turnsText(turns)}`;
@@ -167,5 +169,19 @@ export function unavailableText(u: UnavailableOption, cityName: string, populati
  */
 export function progressText(stored: number, banked: number, cost: number, active: boolean): string | null {
   if (stored <= 0) return null;
-  return `${stored}/${cost} ${active ? 'so far' : banked > 0 ? 'banked' : 'carried over'}`;
+  return `${stored}/${cost} ${active ? 'so far' : banked > 0 ? 'kept' : 'carried over'}`;
+}
+
+/** What an option with progress of its own (the build the turn began on, or one an earlier switch banked) would resume at, as its card
+ * shows it: unassigned Production in the city joins the banked part. 0 without any. */
+export const heldProgress = (o: ProductionOption, active: ProductionItem | null | undefined): number =>
+  sameItem(o.item, active) || (o.production_banked ?? 0) > 0 ? o.production_stored : 0;
+
+/**
+ * A tile-placed build (a world wonder) is one card per building, and progress belongs to one tile. The option the card
+ * stands for: the tile already chosen, else the one holding the most progress, else any eligible tile.
+ */
+export function siteOption(options: ProductionOption[], chosen: (o: ProductionOption) => boolean, active: ProductionItem | null | undefined): ProductionOption | undefined {
+  return options.find(chosen)
+    ?? options.reduce<ProductionOption | undefined>((best, o) => best && heldProgress(best, active) >= heldProgress(o, active) ? best : o, undefined);
 }

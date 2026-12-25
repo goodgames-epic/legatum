@@ -22,7 +22,9 @@
 :root:root .m-cstats .m-city-link { min-height: 44px; height: 44px; margin: -9px -6px -9px 0; padding: 0 6px; font-size: 14px; text-decoration: none; color: var(--ink); white-space: nowrap; position: relative; }
 .m-buying { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 .m-buying > span { flex: 1 1 auto; min-width: 0; }
-:root:root .m-buying .m-link { min-height: 26px; margin-left: auto; font-size: 13px; }
+/* The link never shrinks beside a long line, and takes its 44 px from ::before, over the controls above and below. */
+:root:root .m-buying .m-link { min-height: 26px; margin-left: auto; font-size: 13px; flex: none; white-space: nowrap; position: relative; z-index: 1; }
+:root:root .m-buying .m-link::before { content: ''; position: absolute; inset: -9px -6px; }
 
 /* What it makes now: art, name, turns and what follows it, a thin bar, a quiet ×. The queue itself is on the page. */
 .m-pic { object-fit: cover; object-position: top; border-radius: 10px; background: var(--panel-3); flex: none; }
@@ -36,7 +38,8 @@
 .m-now-name small { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Narrower at 320 px, so a long name and its waiting line stay whole ("Upgrade Alpine Redoubt", #2152). */
 .m-now .m-meter { width: clamp(20px, 100vw - 300px, 64px); }
-:root:root .m-qx { width: 30px; height: 30px; min-height: 0; margin: 0 -6px 0 0; position: relative; }
+/* Two classes, or touch.css's 44 px minimum wins; the tap area stays 44 px (`.m-x::before`). */
+:root:root .m-now .m-qx { width: 30px; height: 30px; min-width: 0; min-height: 0; margin: 0 -6px 0 0; position: relative; }
 
 /* The strip of build cards: art first, cost and turns as icon and number. About 3.6 cards show at 390 px, so the cut
    fourth says the strip scrolls; no text is ever wider than its card. */
@@ -69,14 +72,22 @@
 .m-build-pic { border-radius: 12px; box-shadow: inset 0 0 0 1px var(--rule-2); }
 .m-build-facts { flex: 1 1 auto; min-width: 0; }
 .m-build-class { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.m-tiles.m-build-tiles { margin-top: 2px; }
-.m-build-effect { margin: 2px 0 0; font-size: 13px; line-height: 1.25; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Up to five figures beside the painting: each tile is as wide as its figure, and at 320 px the last ones take a second
+   line. The clip hides the divider of the tile that starts it. */
+.m-tiles.m-build-tiles { margin-top: 2px; flex-wrap: wrap; overflow-x: clip; }
+:root:root .m-build-tiles .m-tile { flex: 1 1 auto; padding: 4px 0; }
+.m-build-tiles .m-tile + .m-tile::after { left: -1px; }
+.m-build-tiles .m-tile-num { gap: 3px; }
+.m-build-tiles .m-tile-num b { font-size: 17px; }
+.m-build-effect { margin: 2px 0 0; font-size: 13px; line-height: 1.25; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .m-build-acts { display: flex; gap: 6px; margin-top: 6px; }
 .m-build-acts .m-btn { padding: 0 10px; font-size: 14px; gap: 3px; }
 .m-build-acts .m-btn.on { box-shadow: inset 0 0 0 1px var(--ink); }
-.m-build-why { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; min-height: 20px; font-size: 12.5px; color: var(--ink-2); }
+.m-build-why { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 2px 0 0; min-height: 20px; font-size: 12.5px; color: var(--ink-2); }
 .m-build-why.bad { color: var(--bad); font-weight: 600; }
-:root:root .m-build-why .m-all { min-height: 44px; height: 44px; margin: -12px 0 -12px auto; font-size: 13px; }
+/* Production kept from before is no problem, whatever the reason beside it. */
+.m-build-why.bad [data-testid="build-kept"] { color: var(--ink-2); font-weight: 400; }
+:root:root .m-build-why .m-all { flex: none; white-space: nowrap; min-height: 44px; height: 44px; margin: -12px 0 -12px auto; font-size: 13px; }
 
 /* The city page: the sheet's rows; a little taller than the unit page, for the city's longer lists. */
 .m-sheet.m-city-page { max-height: 88%; }
@@ -86,16 +97,12 @@
 .m-cstats.big { gap: 16px; min-height: 44px; font-size: 16px; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
 :root:root .m-cstats.big .m-cstat { min-height: 44px; }
 .m-row-meter { flex: none; width: 56px; }
-:root:root .m-row .m-qx { width: 44px; height: 44px; margin: 0 -8px 0 0; }
+:root:root .m-row .m-qx { width: 44px; height: 44px; margin: 0 -8px 0 0; position: relative; }
 .m-row .m-qx + .m-qx { margin-left: -6px; }
 .m-row.quiet .m-row-line { color: var(--ink-2); }
 .m-row.quiet .m-pic { opacity: .55; filter: grayscale(.6); }
 .m-figs { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: lining-nums tabular-nums; }
 .m-figs svg:nth-of-type(2) { margin-left: 5px; }
-.m-switch { flex: none; width: 40px; height: 24px; border-radius: 12px; border: 1px solid var(--ink-2); position: relative; background: none; }
-.m-switch i { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-2); transition: left 120ms ease-out; }
-.m-switch.on { background: var(--ink); border-color: var(--ink); }
-.m-switch.on i { left: 19px; background: var(--panel); }
 .m-chip.off { border-style: dashed; color: var(--ink-2); cursor: default; }
 .m-city-buildings .m-chip { cursor: default; }
 /* Raze on a captured city: a row, then in place the question with what it destroys, Keep it and a red-ruled Raze
@@ -142,9 +149,10 @@
 /* The shell gives every button a 44 px floor; a label here is never cut, the row wraps instead. */
 :root .m-look .m-look-acts .m-btn.grow { flex: 1 1 0; min-width: max-content; padding: 0 12px; }
 .m-look-why { text-decoration: underline dotted; text-underline-offset: 3px; }
-/* A tap tip on the one line keeps the line at text height (no 44 px floor) and gets its 44 px hit area from ::after. */
-:root:root:root .m-look .m-line .tip-trigger { min-height: 0; }
-.m-look .m-look-why { position: relative; }
-.m-look .m-look-why::after { content: ''; position: absolute; inset: -14px -10px -8px; }
+/* A tap tip on the one line keeps the line at text height (no 44 px floor) and gets its hit area from ::after. */
+:root:root:root :is(.m-look, .m-unit) .m-line .tip-trigger { min-height: 0; }
+:is(.m-look, .m-unit) .m-look-why { position: relative; }
+:is(.m-look, .m-unit) .m-look-why::after { content: ''; position: absolute; inset: -14px -10px -8px; }
+.m-unit .m-look-why::after { bottom: -14px; }
 .m-look-bounty { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 3px; font: 600 13px var(--sans); color: var(--ink); }
 .m-city-page .m-city-compare { display: block; margin: -6px 0 0 auto; }

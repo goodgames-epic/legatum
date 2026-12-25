@@ -1,10 +1,11 @@
 import { COLONIA_RING_KEY, COLONIA_SITE_RULE } from '../goalCities';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Hex, PlayerPublic } from '../types';
 import type { SettlementScore } from '../types';
 import { LENSES, LENS_NAMES, type MapLens } from './lenses';
 import { OVERLAYS, OVERLAY_HINTS, OVERLAY_KEYS, OVERLAY_LEGENDS, OVERLAY_NAMES, toggleOverlay, useOverlays } from './overlays';
-import { Tip } from '../ui/Tip';
+import { Tip, tipOpen } from '../ui/Tip';
 import { SETTLE_BANDS, bandRange } from './settleAdvice';
 import { YieldIcon } from '../ui/bits';
 import { useCoarsePointer } from '../ui/useCoarsePointer';
@@ -14,13 +15,15 @@ import './lenses.css';
  * shows only the "Lens: X" toggle (as on phones) until the selection is cleared.
  * `docked`: integrated along the top edge of the bottom-left Minimap on desktop/tablet (#992 Stage 1).
  * `shell`: the phone shell's Lens medallion, a short sheet when open (styled in mobile/shell/shared.css). */
-export function LensSwitcher({ lens, onChange, sites, onInspect, settlerId, players, me, collapsed = false, docked = false, coloniaFounder = false, founderName = 'Settler', shell = false }: {
+export function LensSwitcher({ lens, onChange, sites, onInspect, settlerId, players, me, collapsed = false, docked = false, coloniaFounder = false, founderName = 'Settler', founderInHand = true, shell = false }: {
   shell?: boolean;
   lens: MapLens; onChange(lens: MapLens): void; sites: SettlementScore[]; onInspect(hex: Hex): void; settlerId: number | null; players: PlayerPublic[]; me?: number; collapsed?: boolean; docked?: boolean;
   /** Rome: the selected unit founds the Colonia Victrix on a site that counts; the legend names the gilt ring, or says what a site needs when none is in view. */
   coloniaFounder?: boolean;
   /** The selected founder's name ("Spearman", "Settler"), so the legend names the unit actually selected. */
   founderName?: string;
+  /** That founder is the selected unit ("this Settler"), not the first one on the map ("your Settler"). */
+  founderInHand?: boolean;
 }) {
   const overlays = useOverlays();
   const overlaysOn = OVERLAYS.filter((o) => overlays[o]);
@@ -37,14 +40,25 @@ export function LensSwitcher({ lens, onChange, sites, onInspect, settlerId, play
   const persistentLegend = phone && lens === 'settle';
   const [open, setOpen] = useState(false);
   const contentId = useId();
-  const close = () => { setOpen(false); toggle.current?.focus({ preventScroll: true }); };
+  // On a phone the toggle is hidden while the sheet is open, and a hidden button can't take focus: draw it first.
+  const close = () => { flushSync(() => setOpen(false)); toggle.current?.focus({ preventScroll: true }); };
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: PointerEvent) => {
       if (!panel.current?.contains(event.target as Node)) setOpen(false);
     };
+    // A click on Yields hands focus to the map and leaves the sheet open, so Esc closes the sheet from there too
+    // (#2428). Focus stays where it is; from inside the sheet its own handler below sends focus to the toggle.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented || panel.current?.contains(event.target as Node)) return;
+      if (tipOpen() || document.querySelector('dialog[open], [data-game-overlay]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
     document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
+    window.addEventListener('keydown', escape, true);
+    return () => { document.removeEventListener('pointerdown', dismiss); window.removeEventListener('keydown', escape, true); };
   }, [open]);
   useEffect(() => { if (!compact) setOpen(false); }, [compact]);
   useLayoutEffect(() => {
@@ -74,6 +88,7 @@ export function LensSwitcher({ lens, onChange, sites, onInspect, settlerId, play
     return () => { resize.disconnect(); game.style.removeProperty('--settle-legend-height'); };
   }, [persistentLegend]);
   const best = sites.filter((s) => s.rank !== null).sort((a, b) => a.rank! - b.rank!);
+  const whose = founderInHand ? 'this' : 'your';
   const coloniaBest = coloniaFounder && best.length > 0 && best.every((s) => s.colonia);
   const yieldsTooltip = isDocked ? `${OVERLAY_HINTS.yields} ${OVERLAY_LEGENDS.yields}` : OVERLAY_HINTS.yields;
   const yieldsToggle = <button type="button" role="checkbox" aria-checked={overlays.yields} aria-keyshortcuts={OVERLAY_KEYS.yields} data-overlay="yields" className="overlay-toggle" title={phone ? undefined : yieldsTooltip} onClick={() => toggleOverlay('yields')}>
@@ -108,15 +123,18 @@ export function LensSwitcher({ lens, onChange, sites, onInspect, settlerId, play
     </div>
     {phone ? yieldsToggle : <Tip className="overlay-tip" placement="top" content={yieldsTooltip}>{yieldsToggle}</Tip>}
     </div>
-    {/* On a phone the explanation is one plain line under the row, not a separate ⓘ to tap. */}
-    {phone && <p className="lens-note" data-testid="lens-note">{overlays.yields ? OVERLAY_LEGENDS.yields : 'Yields shows what each tile gives.'}</p>}
+    {/* On a phone the explanation is one plain line under the row, not a separate ⓘ to tap. With Settle chosen the
+        sheet is about sites, so the line stays only as the key to icons already on the map. */}
+    {phone && (overlays.yields || lens !== 'settle') && <p className="lens-note" data-testid="lens-note">{overlays.yields ? OVERLAY_LEGENDS.yields : 'Yields shows what each tile gives.'}</p>}
     {!isDocked && !phone && overlays.yields && <Tip placement="right" content={OVERLAY_HINTS.yields}><small className="lens-yield-line"><span className="lens-yield-key">{(['food', 'production', 'gold', 'science'] as const).filter((k) => (k !== 'production' || players.find((p) => p.id === me)?.faction !== 'Egypt') && (k !== 'gold' || players.find((p) => p.id === me)?.faction !== 'Inca')).map((k) => <YieldIcon key={k} k={k} size={13} />)}</span> {OVERLAY_LEGENDS.yields}</small></Tip>}
     {lens === 'settle' && <div className="lens-legend" aria-live="polite">
       <>
         {!persistentLegend && settleLegend}
-        {best.length ? <><p className="settle-top-key" data-testid="settle-top-key">{settlerId === null ? 'Top three from your capital, marked on the map:' : coloniaBest ? 'Top three Colonia sites for this veteran, marked on the map:' : `Top three for this ${founderName}, marked on the map:`}</p><div className={`settle-recommendations${coloniaBest ? ' colonia' : ''}`} aria-label="Recommended settlement sites">{best.map((s) => <button className="btn" key={s.rank} data-settle-rank={s.rank} onClick={() => { if (compact) close(); onInspect(s.pos); }} aria-label={s.rank === 1 ? (coloniaBest ? 'Inspect best Colonia site' : 'Inspect best spot') : `Inspect recommended site ${s.rank}`}>{s.rank === 1 ? (coloniaBest ? 'Best Colonia site' : 'Best spot') : `#${s.rank}`}</button>)}</div></>
-          : <p>No safe reachable recommendations. Explore more land or clear nearby threats.</p>}
-        {settlerId === null && <p>Travel is counted from your capital. Select or train a Settler to compare from its position.</p>}
+        {best.length ? <><p className="settle-top-key" data-testid="settle-top-key">{settlerId === null ? 'Top three from your capital, marked on the map:' : coloniaBest ? `Top three Colonia sites for ${whose} veteran, marked on the map:` : `Top three for ${whose} ${founderName}, marked on the map:`}</p><div className="settle-recommendations" aria-label="Recommended settlement sites">{best.map((s) => <button className={`btn${s.colonia ? ' colonia' : ''}`} key={s.rank} data-settle-rank={s.rank} onClick={() => { if (compact) close(); onInspect(s.pos); }} aria-label={s.rank === 1 ? (s.colonia ? 'Inspect best Colonia site' : 'Inspect best spot') : `Inspect recommended site ${s.rank}`}>{s.rank === 1 ? (s.colonia ? 'Best Colonia site' : 'Best spot') : `#${s.rank}`}</button>)}</div></>
+          // A Colonia founder is only ever pointed at Colonia sites, so ordinary spots nearby don't make this untrue.
+          // Its sites are already known and ringed, so the way on is to walk toward one, not to explore.
+          : <p>{coloniaFounder && sites.some((s) => s.colonia) ? 'No safe Colonia site within reach. Move closer to a gilt ring, or clear nearby threats.' : 'No safe spot within reach. Explore more or clear nearby threats.'}</p>}
+        {settlerId === null && <p>Travel is counted from your capital. Train a Settler to count from where it is.</p>}
       </>
     </div>}
     </div>

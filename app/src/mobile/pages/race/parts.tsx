@@ -3,8 +3,10 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { leaderPortraitUrl } from '../../../brand/ornaments';
 import { feel } from '../../../feel';
+import { upkeepNote, type TradeRow } from '../../../quickTrade';
 import type { Faction, TreatyKind } from '../../../types';
 import { Icon } from '../../../ui/index';
+import { priceTag } from './raceRows';
 
 export { useJustQueued } from '../../../useJustQueued';
 
@@ -56,12 +58,13 @@ export function PageNav({ title, onBack, side, backLabel = 'Back' }: { title: Re
 /**
  * A queued diplomacy order's ready line: a green check, the order's name in bold, when it happens, and its own Cancel
  * (a second tap on the control that queued it never cancels). It takes focus when it has just replaced that control.
+ * An order that will do nothing (`lapses`) has an alert mark instead of the check.
  */
-export function QueuedLine({ name, children, onCancel, testId, focus = false }: { name: string; children?: ReactNode; onCancel: () => void; testId: string; focus?: boolean }) {
+export function QueuedLine({ name, children, onCancel, testId, focus = false, lapses = false }: { name: string; children?: ReactNode; onCancel: () => void; testId: string; focus?: boolean; lapses?: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (focus) cancel.current?.focus({ preventScroll: true }); }, [focus]);
   return <p className="m-vr-queued" data-testid={testId}>
-    <Icon name="ui-check" size={14} className="m-vr-check" />
+    <Icon name={lapses ? 'ui-alert' : 'ui-check'} size={14} className={`m-vr-check${lapses ? ' off' : ''}`} />
     <span><b>{name}</b>{children ? <>: {children}</> : null}</span>
     <button ref={cancel} type="button" className="m-link m-vr-cancel" onClick={() => { onCancel(); feel.select(); }}>Cancel</button>
   </p>;
@@ -71,4 +74,20 @@ export function QueuedLine({ name, children, onCancel, testId, focus = false }: 
 export function GoldDelta({ n, suffix }: { n: number; suffix?: string }) {
   if (n === 0) return <span className="m-vr-free">Free</span>;
   return <b className={n > 0 ? 'm-pos' : 'm-neg'}>{n > 0 ? '+' : '−'}{Math.abs(n).toLocaleString('en-US')}<Icon name="yield-gold" size={13} className="m-vr-coin" /><span className="sr-only"> Gold</span>{suffix}</b>;
+}
+
+/** The small lines under a deal row: the war it brings you into, then the upkeep on top of a Gold price. */
+export function DealNotes({ r }: { r: TradeRow }) {
+  const upkeep = upkeepNote(r);
+  return <>
+    {r.joinWar ? <small>{r.joinWar}</small> : r.status === 'human' && <small>Make a deal to ask</small>}
+    {upkeep && <small className={r.gold ? 'm-neg' : undefined}>{upkeep}</small>}
+  </>;
+}
+
+/** A Quick deals row's price from your side: signed Gold, "a turn" when all it costs is upkeep, else a word. */
+export function DealPrice({ r }: { r: TradeRow }) {
+  const tag = priceTag(r);
+  if (tag.gold !== undefined) return <span className="m-vr-price"><GoldDelta n={tag.gold} suffix={tag.perTurn ? ' a turn' : undefined} /></span>;
+  return <span className={`m-vr-price ${tag.tone}`}>{tag.text}</span>;
 }

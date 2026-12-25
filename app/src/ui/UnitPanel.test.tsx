@@ -6,6 +6,7 @@ import { improvementReason, upgradeGain } from './UnitImprovements';
 import { UnitPanel, disbandTip, unitLead, upgradeStepBreakdown, upgradeCheck } from './UnitPanel';
 import { FixtureClient } from '../test/fixtureEngine';
 import { useGame } from '../store';
+import { RemoteClient } from '../remote';
 import { tileIndex } from '../hex';
 import type { PlayerView, UnitView } from '../types';
 import { unitsNeedingOrders } from '../orders';
@@ -130,7 +131,7 @@ it('shows one unmet requirement as a single sentence next to the button, not rep
   useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0 });
   act(() => root.render(<UnitPanel unit={unit} view={view} />));
   const reason = upgradeReason(container);
-  expect(reason.textContent).toContain('Needs 60 Gold (you have 59)');
+  expect(reason.textContent).toContain('Upgrade needs 60 Gold (you have 59)');
   expect(reason.querySelector('.act-needs')).toBeNull();
 });
 
@@ -151,6 +152,26 @@ it('says the territory rule once when it blocks both Upgrade and Siege', async (
   act(() => root.render(<UnitPanel unit={unit} view={view} />));
   const lines = [...container.querySelectorAll('.improve-reason')].map((p) => p.textContent);
   expect(lines).toEqual(['Upgrade and Siege: only in your territory']);
+});
+
+it('names both when the same reason blocks Upgrade and Siege', async () => {
+  const { view, unit, client } = await spearman({ tech: true, owned: true, gold: 59 });
+  unit.siege_offer = { price: { total: 60, parts: [] }, blocker: 'Needs 60 Gold (you have 59)' } as unknown as UnitView['siege_offer'];
+  useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0 });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  const lines = [...container.querySelectorAll('.improve-reason')].map((p) => p.textContent);
+  expect(lines).toEqual(['Upgrade and Siege need 60 Gold (you have 59)']);
+  expect(container.querySelector('.improve-reason b')?.textContent).toBe('Upgrade and Siege');
+});
+
+it('names Siege once beside an upgrade that lists its needs', async () => {
+  const { view, unit, client } = await spearman({ tech: false, owned: false, gold: 500, spare: 0 });
+  unit.siege_offer = { price: { total: 30, parts: [] }, blocker: 'Siege is equipped only in your own territory' } as unknown as UnitView['siege_offer'];
+  useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0 });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  const lines = [...container.querySelectorAll('.improve-reason')].map((p) => p.textContent);
+  expect(lines).toHaveLength(2);
+  expect(lines[1]).toBe('Siege is equipped only in your own territory');
 });
 
 it('queues the upgrade from the U key when every requirement is met', async () => {
@@ -192,6 +213,27 @@ it('puts Gold and supply costs beside the benefit, keeping the treasury forecast
   expect(row.querySelector('.improve-supply .amt-iron .amt-icon')).not.toBeNull();
 });
 
+it('names Siege once when only Siege is short of Iron', async () => {
+  const { view, unit, client } = await spearman({ tech: true, owned: true, gold: 500, spare: 0 });
+  view.supply![0] = { ...view.supply![0], supplied: { total: 0, parts: [] }, used: { total: 0, parts: [] }, idle: [], held: [], spare: 0 };
+  unit.siege_offer = { price: { total: 160, parts: [] }, blocker: 'Siege: needs 1 Iron: you have none yet. Bring an Iron deposit inside your borders.' };
+  unit.upgrade_need = null;
+  useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0 });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  const lines = [...container.querySelectorAll('.improve-reason')].map((p) => p.textContent);
+  expect(lines).toContain('Siege needs 1 Iron. You have no Iron: bring an Iron deposit inside your borders.');
+});
+
+it('names Siege once when the reason from the engine already starts with it', async () => {
+  const { view, unit, client } = await spearman({ tech: true, owned: true, gold: 500, spare: 2 });
+  unit.siege_offer = { price: { total: 160, parts: [] }, blocker: 'Siege: needs 160 Gold' };
+  useGame.setState({ client, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0 });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  const lines = [...container.querySelectorAll('.improve-reason')].map((p) => p.textContent);
+  expect(lines).toContain('Siege needs 160 Gold');
+  expect(lines.join(' ')).not.toContain('Siege: Siege');
+});
+
 it('shares one Iron reason between Upgrade and Siege and links both disabled controls to it', async () => {
   const { view, unit, client } = await spearman({ tech: true, owned: true, gold: 500, spare: 0 });
   unit.siege_offer = { price: { total: 160, parts: [] }, blocker: `Siege: ${NO_IRON[0].toLowerCase()}${NO_IRON.slice(1)}` };
@@ -219,7 +261,7 @@ it('does not compact unrelated engine refusals or call reserved/idle supply in u
   expect(improvementReason(`Siege: ${NO_IRON[0].toLowerCase()}${NO_IRON.slice(1)}`, 'Iron', view)).toMatch(/^Siege needs 1 Iron\. You are already 1 Iron short: /);
   // No supply at all: a Mine helps only on a deposit, so the deposit is the only step named.
   view.supply![0] = { ...view.supply![0], supplied: { total: 0, parts: [] }, used: { total: 0, parts: [] }, idle: [], held: [], spare: 0 };
-  const none = improvementReason('Needs 1 Iron: you have none yet. Bring an Iron deposit inside your borders, or build a Mine on one for +1 Iron.', 'Iron', view);
+  const none = improvementReason('Needs 1 Iron: you have none yet. Bring an Iron deposit inside your borders.', 'Iron', view);
   expect(none).toBe('Upgrade needs 1 Iron. You have no Iron: bring an Iron deposit inside your borders.');
   expect(none).not.toContain('Mine');
 });
@@ -520,7 +562,7 @@ it('gives the Roman melee promotion blocker in full on the card', async () => {
   unit.kind = 'Spearman';
   unit.level = 0;
   act(() => root.render(<UnitPanel unit={unit} view={view} />));
-  expect(container.textContent).toContain('Fight until this melee unit earns its first promotion.');
+  expect(container.textContent).toContain('To found a city, this unit must first earn a promotion.');
 });
 
 it('disables Found City where a known city is too close, says why beside the button, and issues no order', async () => {
@@ -603,6 +645,21 @@ it('hides the city upkeep on Roman melee units that cannot settle yet (#1873)', 
     .toBe('City upkeep: −7 Gold a turn (7th city)');
 });
 
+it("a wounded Colonia veteran's card says once that it needs full health", async () => {
+  const { view, unit } = await settlerNearCapital({ q: 4, r: 0 });
+  view.players.find((p) => p.id === view.me)!.faction = 'Rome';
+  unit.kind = 'Spearman'; unit.military = true; unit.level = 3; unit.hp = 60;
+  view.actions = { ...view.actions, colonia: { level: 3, best: 3, founders: [unit.id] } } as typeof view.actions;
+  const line = () => container.querySelector('[data-testid="unit-colonia"]')?.textContent?.trim();
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  // The disabled button under it gives the reason.
+  expect(line()).toMatch(/^Can found your Colonia Victrix \(\+\d VP\)$/);
+  expect(container.querySelector('.act-reason')?.textContent).toBe('Needs full health: 60/100. Heal before founding.');
+  // No button once the game is over: the line keeps its condition.
+  act(() => root.render(<UnitPanel unit={unit} view={{ ...view, finished: true }} />));
+  expect(line()).toMatch(/VP\) once at full health$/);
+});
+
 it('lets a full-health Roman veteran found with no Gold and explains the unit cost', async () => {
   const { view, unit } = await settlerNearCapital({ q: 4, r: 0 });
   view.players.find((p) => p.id === view.me)!.faction = 'Rome';
@@ -642,6 +699,17 @@ it.each(['upgrade', 'siege', 'move'] as const)('emphasizes exactly one useful ac
   act(() => primary[0].click());
   if (choice === 'move') expect(useGame.getState().mode).toBe('move');
   else expect(useGame.getState().orders[0]).toContainEqual({ type: choice === 'upgrade' ? 'UpgradeUnit' : 'UpgradeSiege', unit: unit.id });
+});
+
+it('once an online connection is over no order is emphasized, because the banner holds the primary; while it retries, one still is', async () => {
+  const { view, unit } = await spearman({ tech: false, owned: true, gold: 0 });
+  const net = { status: { mode: 'server' as const, has_game: true, turn: view.turn, seats: [], is_local: false }, seats: [], mySeat: 0, conn: 'reconnecting' as const };
+  useGame.setState({ client: new RemoteClient(0, 'Ana'), net, views: [view], humans: [0], orders: [[]], errors: [[]], seat: 0, selection: { kind: 'unit', id: unit.id } });
+  act(() => root.render(<UnitPanel unit={unit} view={view} />));
+  expect(container.querySelectorAll('button.primary')).toHaveLength(1);
+  act(() => useGame.setState({ net: { ...net, conn: 'taken' } }));
+  expect(container.querySelectorAll('button.primary')).toHaveLength(0);
+  expect([...container.querySelectorAll('button.act')].some((b) => b.textContent?.startsWith('Move or attack'))).toBe(true);
 });
 
 it('a unit standing in a city offers Open city, which selects the city in one click', async () => {
@@ -720,7 +788,7 @@ it('shows inline A/B veteran promotion picker and queues PromoteUnit', async () 
   expect(picker?.textContent).not.toContain('+20 health');
   const choiceB = container.querySelector<HTMLButtonElement>('[data-testid="promote-choice-Breacher"]')!;
   expect(choiceB.textContent).toContain('Breacher');
-  expect(choiceB.textContent).toContain('+20% attack vs cities');
+  expect(choiceB.textContent).toContain('+20% attack against cities');
 
   act(() => choiceB.click());
   expect(useGame.getState().orders[0]).toContainEqual({ type: 'PromoteUnit', unit: unit.id, perk: 'Breacher' });
@@ -744,7 +812,10 @@ it('shows veteran name and inline rename only at level 3+, queues RenameUnit, an
   const editBtn = container.querySelector<HTMLButtonElement>('[data-testid="unit-rename-btn"]')!;
   expect(editBtn).not.toBeNull();
 
-  // Open inline editor and cancel with Escape (does not queue order).
+  // Open inline editor and cancel with Escape (does not queue order; focus goes to the map, #2428).
+  const map = document.body.appendChild(document.createElement('div'));
+  map.setAttribute('data-game-map', '');
+  map.tabIndex = 0;
   act(() => editBtn.click());
   const input = container.querySelector<HTMLInputElement>('[data-testid="unit-rename-input"]')!;
   expect(input.value).toBe('1st Legio');
@@ -753,6 +824,8 @@ it('shows veteran name and inline rename only at level 3+, queues RenameUnit, an
   });
   expect(container.querySelector('[data-testid="unit-rename-input"]')).toBeNull();
   expect(useGame.getState().orders[0]).toEqual([]);
+  expect(document.activeElement).toBe(map);
+  map.remove();
 
   // Open inline editor, type a new name, and submit -> queues RenameUnit.
   act(() => container.querySelector<HTMLButtonElement>('[data-testid="unit-rename-btn"]')!.click());

@@ -1,6 +1,7 @@
 //! Game data tables and tuning constants. Starting values; balance comes from simulation.
 
 use crate::experiments::{FactionRule, FactionRuleSet};
+use crate::kind_set::KindSet;
 use crate::types::*;
 
 pub const UNIT_HP: i32 = 100;
@@ -269,6 +270,7 @@ pub const MAP_HEIGHT: i32 = 32;
 /// threshold or cost, never their VP (`goals::spec`).
 pub const FACTION_GOAL_VP: u32 = 2;
 
+#[derive(Clone, Copy)]
 pub struct UnitStats {
     pub cost: i32,
     pub moves: i32,
@@ -285,7 +287,14 @@ pub struct UnitStats {
 
 /// A unit's stats on the era curve: `design_stats` with its strengths scaled to its era.
 pub fn unit_stats(kind: UnitKind) -> UnitStats {
-    scale_to_era(design_stats(kind))
+    static STATS: std::sync::LazyLock<[UnitStats; UnitKind::ALL.len()]> =
+        std::sync::LazyLock::new(|| UnitKind::ALL.map(|kind| scale_to_era(design_stats(kind))));
+    debug_assert_eq!(
+        UnitKind::ALL[kind as usize],
+        kind,
+        "ALL must follow UnitKind order"
+    );
+    STATS[kind as usize]
 }
 
 fn scale_to_era(mut s: UnitStats) -> UnitStats {
@@ -574,7 +583,7 @@ pub fn design_stats(kind: UnitKind) -> UnitStats {
         // The air layer (Machine Age on): based in a city, never on a map tile. `range` is the
         // strike range from the city: a Biplane's is the shortest, a Fighter's short (it hits
         // units with its own strength, no city bonus), a Bomber's long. A Fighter's interception
-        // radius is `FIGHTER_RANGE`, a Biplane's `BIPLANE_GUARD_RANGE`.
+        // radius is its strike range (`fighter_guard_radius`).
         UnitKind::Biplane => (
             340,
             1,
@@ -595,8 +604,15 @@ pub fn design_stats(kind: UnitKind) -> UnitStats {
             Some(TechId::AirPower),
             Some(UnitKind::JetFighter),
         ),
-        // The jets: the Fighter's and Bomber's design numbers one era step up, with one more
-        // tile of reach each (`JET_FIGHTER_STRIKE_RANGE`, `JET_BOMBER_RANGE`).
+        // The jets: the Fighter's design numbers one era step up, with more reach
+        // (`JET_FIGHTER_STRIKE_RANGE`, `JET_BOMBER_RANGE`).
+        //
+        // A Bomber's strike strength (61, 57 and 62 for the Bomber, Jet Bomber and Stealth
+        // Bomber) is the highest at which a level-3 one does not destroy a full-health level-1
+        // melee-line unit of its own era in the open with one strike, while a level-4 one does
+        // (maintainer, 2026-12-20; `bomber_veteran_tests`). The numbers differ because damage
+        // follows the strength gap, which the era curve widens. What the strike lost against
+        // units it keeps against city health (`siege_city_bonus`).
         UnitKind::JetFighter => (
             470,
             1,
@@ -611,7 +627,7 @@ pub fn design_stats(kind: UnitKind) -> UnitStats {
             540,
             1,
             36,
-            64,
+            57,
             JET_BOMBER_RANGE,
             true,
             Some(TechId::JetEngines),
@@ -621,7 +637,7 @@ pub fn design_stats(kind: UnitKind) -> UnitStats {
             460,
             1,
             36,
-            64,
+            61,
             BOMBER_RANGE,
             true,
             Some(TechId::AirPower),
@@ -641,7 +657,7 @@ pub fn design_stats(kind: UnitKind) -> UnitStats {
             636,
             1,
             36,
-            64,
+            62,
             STEALTH_BOMBER_RANGE,
             true,
             Some(TechId::StealthTechnology),
@@ -681,19 +697,18 @@ pub fn unit_class(kind: UnitKind) -> Option<UnitClass> {
 /// Aircraft each city's hangar holds.
 pub const AIR_BASE_CAP: usize = 2;
 pub const STEALTH_AIR_BASE_CAP: usize = 3;
-pub fn air_base_cap(techs: &std::collections::BTreeSet<TechId>) -> usize {
+pub fn air_base_cap(techs: &KindSet<TechId>) -> usize {
     if techs.contains(&TechId::StealthTechnology) {
         STEALTH_AIR_BASE_CAP
     } else {
         AIR_BASE_CAP
     }
 }
+/// A Fighter (or Biplane) on guard intercepts strikes on every tile it could strike itself: its
+/// guard radius is its strike range (maintainer, 2026-12-20: at a flat 4 tiles an army one front
+/// out from its own cities had no cover from Bombers that reach 8).
 pub fn fighter_guard_radius(kind: UnitKind) -> i32 {
-    match kind {
-        UnitKind::StealthFighter => 5,
-        UnitKind::Biplane => BIPLANE_GUARD_RANGE,
-        _ => FIGHTER_RANGE,
-    }
+    design_stats(kind).range
 }
 /// The forms a unit of this kind may upgrade into next: its `upgrades_to`, and for the Biplane
 /// the Bomber as well (user, 2026-11-14: the player chooses Fighter or Bomber, the one branching
@@ -725,7 +740,7 @@ pub fn is_newer_form(earlier: UnitKind, later: UnitKind) -> bool {
 }
 
 /// Whether an aircraft guards: it intercepts enemy strikes near its city unless it strikes itself.
-/// The Biplane guards too, within `BIPLANE_GUARD_RANGE`.
+/// The Biplane guards too.
 pub fn is_fighter(kind: UnitKind) -> bool {
     matches!(
         kind,
@@ -743,12 +758,12 @@ pub fn has_unlimited_air_range(kind: UnitKind) -> bool {
     matches!(kind, UnitKind::StealthBomber)
 }
 /// A Bomber strikes a tile this many hexes from its base, a Fighter (shorter, user 2026-10-17)
-/// this many; a Fighter on guard intercepts strikes on tiles `FIGHTER_RANGE` hexes from its base.
+/// this many; a Fighter on guard intercepts strikes on tiles as far from its base
+/// (`fighter_guard_radius`).
 pub const BOMBER_RANGE: i32 = 8;
 pub const FIGHTER_STRIKE_RANGE: i32 = 5;
-pub const FIGHTER_RANGE: i32 = 4;
 /// The Modern jets (Jet Engines, user, 2026-11-14; Jet Bomber range raised in #520):
-/// the Jet Fighter strikes one tile farther than the Fighter and guards the same `FIGHTER_RANGE`;
+/// the Jet Fighter strikes and guards one tile farther than the Fighter;
 /// the Jet Bomber and Stealth Bomber have long strategic range.
 pub const JET_FIGHTER_STRIKE_RANGE: i32 = 6;
 pub const JET_BOMBER_RANGE: i32 = 16;
@@ -758,9 +773,8 @@ pub const ROCKET_ARTILLERY_RANGE: i32 = 3;
 /// Mechanised Infantry (Mechanised Warfare): the infantry that keeps up with armour.
 pub const MECHANISED_INFANTRY_MOVES: i32 = 3;
 /// The Biplane (Flight, Machine Age; user, 2026-11-14: "smaller radius and not overwhelming
-/// damage"): it strikes this many hexes from its city and guards this many.
+/// damage"): it strikes this many hexes from its city, and guards as far.
 pub const BIPLANE_STRIKE_RANGE: i32 = 3;
-pub const BIPLANE_GUARD_RANGE: i32 = 2;
 /// A Biplane's strike on a city deals this percent of its normal damage to the city's HP: its
 /// light bombs did little to a city before the Second World War.
 pub const BIPLANE_CITY_DAMAGE_PERCENT: i32 = 50;
@@ -1027,7 +1041,7 @@ pub fn tech_card_effect_list(tech: TechId) -> &'static [(&'static str, CardEffec
             ("Knights can upgrade to Cuirassiers", HorseUpgrade),
             ("Siege: full damage to Walls up to level III", Siege),
         ],
-        MilitaryEngineering => &[("Upgrade Gold costs -50%", Gold)],
+        MilitaryEngineering => &[("Upgrade Gold costs −50%", Gold)],
         PrintingPress => &[
             ("+1 Science per Library family", CityScience),
             ("+1 Gold per Market family", Gold),
@@ -1094,7 +1108,7 @@ pub fn tech_card_effect_list(tech: TechId) -> &'static [(&'static str, CardEffec
         ],
         StealthTechnology => &[
             (
-                "Jet Fighters can upgrade to Stealth Fighters: strike up to 7 tiles away; guard 5 tiles around their city",
+                "Jet Fighters can upgrade to Stealth Fighters: strike up to 7 tiles away; guard 7 tiles around their city",
                 Other,
             ),
             (
@@ -1376,7 +1390,7 @@ pub fn has_siege(kind: UnitKind, bought: bool) -> bool {
 /// (`rules::battle::siege_cover`, `forecast::siege_cover`, the AI): the unit’s era tier for built-in
 /// Siege, else the owner's siege tier (`siege_tier`) when the unit bought Siege (`bought_with`
 /// holds the owner's technologies then, `None` when it has none), else 0. Aircraft get 0.
-pub fn siege_cover(kind: UnitKind, bought_with: Option<&std::collections::BTreeSet<TechId>>) -> u8 {
+pub fn siege_cover(kind: UnitKind, bought_with: Option<&KindSet<TechId>>) -> u8 {
     if built_in_siege(kind) {
         unit_era_tier(kind)
     } else {
@@ -1874,7 +1888,47 @@ pub fn unit_stats_for_rules(off: FactionRuleSet, faction: Faction, kind: UnitKin
 /// `unit_stats_for_rules` for a unit whose owner is of `faction` but which `made_by` made. The
 /// unit's own stat line follows `made_by`; faction-wide rules (the Mongol move) follow the owner
 /// `faction`.
+#[inline]
 pub fn unit_stats_made_by_rules(
+    off: FactionRuleSet,
+    faction: Faction,
+    made_by: Faction,
+    kind: UnitKind,
+) -> UnitStats {
+    if off == FactionRuleSet::EMPTY {
+        static TABLE: std::sync::LazyLock<[[UnitStats; UnitKind::ALL.len()]; Faction::ALL.len()]> =
+            std::sync::LazyLock::new(|| {
+                Faction::ALL.map(|made| {
+                    UnitKind::ALL.map(|k| {
+                        compute_unit_stats_made_by(
+                            FactionRuleSet::EMPTY,
+                            Faction::Switzerland,
+                            made,
+                            k,
+                        )
+                    })
+                })
+            });
+        debug_assert_eq!(
+            Faction::ALL[made_by as usize],
+            made_by,
+            "ALL must follow Faction order"
+        );
+        debug_assert_eq!(
+            UnitKind::ALL[kind as usize],
+            kind,
+            "ALL must follow UnitKind order"
+        );
+        let mut s = TABLE[made_by as usize][kind as usize];
+        if faction == Faction::Mongols && s.military {
+            s.moves += 1;
+        }
+        return s;
+    }
+    compute_unit_stats_made_by(off, faction, made_by, kind)
+}
+
+fn compute_unit_stats_made_by(
     off: FactionRuleSet,
     faction: Faction,
     made_by: Faction,
@@ -2363,7 +2417,7 @@ pub fn legacy_wall_tier<'a>(buildings: impl IntoIterator<Item = &'a BuildingKind
 /// The siege tier of an empire's Siege units: the highest siege technology it knows. Mathematics
 /// covers level I (the old Catapult), Machinery level II (the Trebuchet) and Metallurgy level III
 /// (the Bombard). 0: none of them, so Siege cannot be bought and covers nothing.
-pub fn siege_tier(techs: &std::collections::BTreeSet<TechId>) -> u8 {
+pub fn siege_tier(techs: &KindSet<TechId>) -> u8 {
     if techs.contains(&TechId::Metallurgy) {
         3
     } else if techs.contains(&TechId::Machinery) {
@@ -2373,9 +2427,13 @@ pub fn siege_tier(techs: &std::collections::BTreeSet<TechId>) -> u8 {
     }
 }
 
+/// A Bomber's strength bonus against city health. Each is 84 less the Bomber's strike design
+/// number, so a strike on a city is as strong as before the 2026-12-20 change to strikes on units.
 pub fn siege_city_bonus(kind: UnitKind) -> i32 {
     let design = match kind {
-        UnitKind::Bomber | UnitKind::JetBomber | UnitKind::StealthBomber => 20,
+        UnitKind::Bomber => 23,
+        UnitKind::JetBomber => 27,
+        UnitKind::StealthBomber => 22,
         _ => 0,
     };
     era_scaled(design, unit_era_tier(kind))

@@ -1,10 +1,12 @@
-import { downloadCloudSave, getAccountSession, setCampaignOwner, setKnownCloudRevision, setRecordBaseRevision, type CloudSaveSummary } from './accounts';
+import { downloadCloudSave, getAccountSession, playerSignedOut, setCampaignOwner, setKnownCloudRevision, setRecordBaseRevision, type CloudSaveSummary } from './accounts';
 import type { AutosaveRecord } from './autosaveStore';
 import { needsOnlineHost, parseAutosave, useGame, type SaveFile } from '../store';
 
 export type CloudResumeResult =
   | { ok: true }
-  | { ok: false; error: string; downloadFailed?: boolean };
+  /** `downloadFailed`: the save never arrived, so the same game is worth trying again. `signedOut`: who ended the sign-in
+   *  meanwhile. A player who did it, or has signed in again since, needs no message; `server` means it had expired. */
+  | { ok: false; error: string; downloadFailed?: boolean; signedOut?: 'player' | 'server' };
 
 /**
  * Shared cloud-save resume path used by both TitleScreen and AccountDialog.
@@ -18,10 +20,17 @@ export async function resumeCloudSave(
   options: {
     onHostSave?: (save: SaveFile) => void;
     hostUnavailableError?: string;
+    /** Asked once the download ends: false when the player has gone elsewhere, and then nothing opens. */
+    stillWanted?: () => boolean;
   } = {},
 ): Promise<CloudResumeResult> {
   const session = getAccountSession();
   const text = await downloadCloudSave(summary.campaignId);
+  if (options.stillWanted && !options.stillWanted()) return { ok: false, error: '' };
+  const now = getAccountSession();
+  if (!text && session && now !== session) {
+    return { ok: false, error: 'You were signed out. Sign in again to open your synced games.', signedOut: now || playerSignedOut() ? 'player' : 'server' };
+  }
   if (!text) {
     return {
       ok: false,
@@ -31,7 +40,7 @@ export async function resumeCloudSave(
   }
   const save = parseAutosave(text);
   if (!save) {
-    return { ok: false, error: 'Your synced save could not be read.', downloadFailed: true };
+    return { ok: false, error: 'Your synced game could not be read. Try the device you last played it on.' };
   }
   if (needsOnlineHost(save)) {
     const online = useGame.getState().online;
@@ -53,8 +62,8 @@ export async function resumeCloudSave(
     faction: summary.faction,
     text,
   };
-  // Adopt downloaded revision and ownership ONLY after continueAutosave succeeds without error;
-  // pass summary.revision explicitly so cross-build handoff carries the downloaded revision, never an older tab revision.
+  // openSave adopts summary.revision once the save has loaded, before its first autosave uploads; a cross-build handoff
+  // carries it too, never an older tab revision. Ownership is set only after continueAutosave succeeds.
   await useGame.getState().continueAutosave(record, save, summary.revision);
   const failure = useGame.getState().error;
   if (failure) {

@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
+import { possessiveName } from '../plural';
 import type { PlayerView } from '../types';
 import { unmetFolds, type VpModel, type VpRow } from '../vpModel';
 import { empireOfPlayer, empireTitle } from '../empires';
@@ -34,7 +35,7 @@ export { STRONG_ARMY_RATIO, teamStats, type RivalStats };
 
 /** What each column of the rivals table counts: the hover text on its icon (an icon alone never explains itself). */
 export const COLUMN_TIPS = {
-  vp: (target: number) => <><b>Victory points (VP)</b><div>The first team to hold {target} VP for {HOLD_TURNS} turns wins.</div></>,
+  vp: (target: number) => <><b>Victory points (VP)</b><div>Hold {target} VP for {HOLD_TURNS} turns to win.</div></>,
   gold: <><b>Gold</b><div>Gold in the treasury.</div></>,
   army: <><b>Army points</b><div>The fighting strength of all its units. Red: {STRONG_ARMY_RATIO} times yours or more.</div></>,
   cities: <><b>Cities</b><div>How many cities it owns.</div></>,
@@ -64,7 +65,7 @@ export function RivalsTable({ view, model, relationOf, onOpen, observerPerspecti
   const observing = observerPerspective !== undefined;
   const mine = model.rows.find((r) => r.isMine);
   const myArmy = mine ? teamStats(view, mine).army : 0;
-  const target = model.rows[0]?.target ?? 10;
+  const target = (mine ?? model.rows[0])?.target ?? 10;
   // A score game: one list, best score first, each row's number is its score and its tip the parts.
   const scores = isScoreGame(view) ? teamScores(view, { neutral: observing }) : null;
   const scoreOf = (team: number) => scores?.find((r) => r.team === team);
@@ -118,7 +119,7 @@ export function RivalsTable({ view, model, relationOf, onOpen, observerPerspecti
           </>;
         // A rival's name says its AI level and that the row opens Diplomacy (or switches perspective in Observer Mode).
         const nameTip = observing
-          ? (inspected ? 'Click to return to God view.' : `Click to inspect ${empireTitle(view, row.team)}'s view.`)
+          ? (inspected ? 'Click to return to God view.' : `Click to inspect ${possessiveName(empireTitle(view, row.team))} view.`)
           : row.isMine || unmet ? null : `${row.members.filter((m) => m.aiLevel).map((m) => `${row.members.length > 1 ? `${empireOfPlayer(view, m.id)}: ` : ''}AI · ${m.aiLevel}. `).join('')}Click to open Diplomacy.`;
         const who = <span className="rv-who" role="cell">
           {sc && <span className="rv-rank" aria-hidden="true">{sc.alive ? sc.rank : '–'}</span>}

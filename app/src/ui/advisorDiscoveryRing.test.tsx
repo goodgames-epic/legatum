@@ -15,6 +15,7 @@ import { CitiesButton } from './CitiesOverview';
 import { RivalsTable } from './RivalsTable';
 import { buildVpModel } from '../vpModel';
 import { empireTitle } from '../empires';
+import { withThe } from '../resources';
 import { LensSwitcher } from '../map/LensSwitcher';
 let view: PlayerView;
 beforeEach(async () => {
@@ -137,7 +138,7 @@ it('rings the exact rival row named in the diplomacy lesson even when another me
   const advice = discoverySuggestion({ view, orders: [], selection: null, humans: 1, touch: false, plan: [] }, ['welcome', 'report', 'howToWin'], [], {});
   expect(advice?.id).toBe('diplomacy');
   const namedRival = empireTitle(view, firstMet.team);
-  expect(advice!.title).toBe(`Talk to ${namedRival}`);
+  expect(advice!.title).toBe(`Talk to ${withThe(namedRival)}`);
   expect(advice!.steps[0].instruction).toContain(namedRival);
 
   const model = buildVpModel(view);
@@ -174,7 +175,7 @@ it('rings the exact rival row named in the Diplomatic Deals lesson', () => {
   const advice = discoverySuggestion({ view, orders: [], selection: null, humans: 1, touch: false, plan: [] }, ['welcome', 'report', 'howToWin', 'diplomacy'], [], {});
   expect(advice?.id).toBe('deals');
   const namedRival = empireTitle(view, dealRival.team);
-  expect(advice!.title).toBe(`Negotiate deals with ${namedRival}`);
+  expect(advice!.title).toBe(`Negotiate deals with ${withThe(namedRival)}`);
 
   const model = buildVpModel(view);
   render(
@@ -232,7 +233,9 @@ it('rings the Grow instead control on an Egyptian building CityPanel (and falls 
   const d = city.detail!;
   d.producing = { kind: 'Building', building: 'Granary' };
   d.turns_to_grow = null;
-  d.yields = { ...d.yields, total: { ...d.yields.total, food: 4 } };
+  // As the engine words it: 3 surplus Food goes into the build.
+  d.yields = { ...d.yields, total: { ...d.yields.total, food: 4, production: 3 },
+    sources: [...d.yields.sources, { label: 'The Nile: surplus Food builds instead of growing', yields: { food: -3, production: 3, gold: 0, science: 0 } }] };
   d.options.push({ ...d.options[0], item: { kind: 'Project', project: 'Grow' }, turns: 0, resource_blocker: null });
 
   const mounted = render(<CityPanel city={city} view={view} />);

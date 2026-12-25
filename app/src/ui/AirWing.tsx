@@ -6,8 +6,9 @@ import { RULES, itemName, siegeBonusOf, unitStatsFor } from '../data';
 import { distance, hexEq } from '../hex';
 import { bearing } from '../empires';
 import { ownerName } from '../barbarians';
+import { factionIfMet } from '../empires';
 import { healthColor, playerInk } from '../theme';
-import { airChoices, airRestingHeal, airUpgrades, noTargetReason, strikeRange, strikeTargets, guardRange, upgradeEffect } from '../airWing';
+import { airChoices, airRestingHeal, airUpgrades, noTargetReason, peaceStrikeText, spotTitle, strikeRange, strikeTargets, guardRange, upgradeEffect, withoutAsk } from '../airWing';
 import { disbandSelected, promptWar } from '../commands';
 import type { AirPick, CityView, Hex, Order, PlayerView } from '../types';
 
@@ -20,8 +21,10 @@ import { RecordTally } from './TallyMarks';
 import { recordLine } from '../battleRecord';
 import { perkName, perkSummary } from '../promotion';
 import { ImproveRow } from './UnitImprovements';
+import { warForecast } from '../map/targetTags';
 import { RelationBadge, RingMedallion } from './ringMedallion';
-import { queuedWarTeams, relationKindOf } from '../diplomacy';
+import { relationKindOf } from '../diplomacy';
+import { useConnectionOver } from './turnLead';
 import { useScrollHint } from './useScrollHint';
 import { Star } from '../brand/ornaments';
 import { PlayerBadge } from './PlayerBadge';
@@ -53,6 +56,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
   const healAir = useGame((s) => s.healAir);
   const air = useGame((s) => s.air);
   const held = useGame((s) => s.airHeld[view.me]);
+  const quiet = useConnectionOver();
   const plane = planes[0];
   if (!plane) return null;
   const setAir = (plane: number | null, what: AirPick | null, hover: Hex | null = null) => useGame.getState().set({ air: { plane, what, hover } });
@@ -65,7 +69,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
   const shown = !observerActive && air.plane === plane.id ? air.what : null;
   // What it can be told and which answer leads (airWing.ts::airChoices, shared with the phone's air tray).
   const { state, fighter, unlimited, reach, inReach, heldNow, asleep, healing, unanswered, answered, rebases, canRebase, reconWhy,
-    healOffered, healPrimary, holdLabel, showHold, showSkip, strikePrimary, holdPrimary, status, refused, holdSleeps } = airChoices(view, city, plane, orders, errors, held, shown, observerActive);
+    healOffered, healPrimary, holdLabel, showHold, showSkip, strikePrimary, holdPrimary, status, refused, stopped, holdSleeps } = airChoices(view, city, plane, orders, errors, held, shown, observerActive);
   const name = itemName({ kind: 'Unit', unit: plane.kind }, faction);
   // Air promotions and its nose-art name (core `rules::promotion`, `battle_record::earned_air_name`).
   const pendingPromote = pendingPromoteOrder(orders, plane.id);
@@ -100,7 +104,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
         ? (asleep ? `Waiting on guard: it intercepts enemy air strikes and wakes when an enemy is within ${range} tiles.`
           : heldNow ? `On guard: it intercepts enemy air strikes within ${guardRange(plane.kind)} tiles of this city${plane.kind === 'StealthFighter' ? ', Stealth Bombers included' : ', except a Stealth Bomber’s strike'}.`
             : `${noTarget} Stay on guard to intercept enemy air strikes${canRebase ? ', or rebase it' : ''}.`)
-        : (asleep ? (unlimited ? 'Waiting: it wakes when an enemy is visible.' : `Waiting: it wakes when an enemy is within ${range} tiles.`) : heldNow ? 'Holding this turn.' : `${noTarget} Wait for a target, ${canRebase ? 'rebase it, ' : ''}or skip this turn.`);
+        : (asleep ? (unlimited ? 'Waiting: it wakes when an enemy is visible.' : `Waiting: it wakes when an enemy is within ${range} tiles.`) : heldNow ? 'Waiting this turn.' : noTarget);
   const togglePick = (what: AirPick) => shown === what ? setAir(null, null) : setAir(plane.id, what);
   const toggleHold = () => holdSleeps ? sleepAir(plane.id) : holdAir(plane.id);
   const stats = unitStatsFor(faction ?? 'India', plane.kind);
@@ -112,8 +116,11 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
       <UnitBadge unit={{ kind: plane.kind, owner: plane.owner, military: true }} faction={faction} />
       <div className="up-title">
         <div className="up-kind-row"><div className="up-kind" title={name}>{name}</div><PromotionLine unit={plane} faction={faction} inline /></div>
-        <div className="up-owner"><PlayerBadge id={plane.owner} /> {ownerName(view, plane.owner)} · {slot}{city.name}</div>
-        {(planeName || canRename) && <VeteranNameRow unitId={plane.id} name={planeName} canRename={canRename} />}
+        {planeName && <VeteranNameRow unitId={plane.id} name={planeName} canRename={canRename} />}
+        <div className="up-line">
+          <div className="up-owner"><PlayerBadge id={plane.owner} /> {ownerName(view, plane.owner)} · {slot}{city.name}</div>
+          {!planeName && canRename && <VeteranNameRow unitId={plane.id} canRename />}
+        </div>
         {(plane.promotions?.length ?? 0) > 0 && <div className="up-perks" data-testid="air-veteran-perks">
           {plane.promotions!.map((perk) => <Tip key={perk} as="span" className="up-perk-pill" content={`${perkName(perk)}: ${perkSummary(perk)}. Kept when it upgrades.`}>
             <Star size={9} /> {perkName(perk)}
@@ -123,7 +130,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
           <Tip as="span" content={planeName ? 'Strikes and interceptions it has fought, and the enemy units it destroyed.' : "An aircraft's third promotion gives it a name."}><RecordTally record={plane.record} /></Tip>
         </p>}
       </div>
-      <div className={`up-status ${!observerActive && why.length ? 'bad' : !observerActive && state.kind === 'ordered' ? 'pending' : !observerActive && unanswered ? '' : 'standing'}`}>{status}</div>
+      <div className={`up-status ${!observerActive && (why.length || stopped) ? 'bad' : !observerActive && state.kind === 'ordered' ? 'pending' : !observerActive && unanswered && !quiet ? '' : 'standing'}`}>{quiet ? withoutAsk(status) : status}</div>
       {!observerActive && why.length > 0 && <p className="up-status-why" data-testid="unit-order-error">{why[0]}</p>}
       {plane.unsupplied && <p className="up-status-why up-unsupplied" data-testid="unit-unsupplied"><Icon name="ui-alert" size={12} className="ui-mark" /> No {plane.unsupplied} supply: strikes and interceptions are {UNSUPPLIED_STRENGTH_PERCENT}% weaker.</p>}
     </div>
@@ -156,7 +163,7 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
       </Tip></div>}
       {!observerActive && <div className="actions">
         {plane.promotion_choices && !view.finished && <VeteranPromotionPicker unit={plane} pending={pendingPromote} air />}
-        {state.kind !== 'ordered' && inReach > 0 && <Action label="Strike…" hotkey="S" keyShortcuts="S" primary={strikePrimary} expanded={shown === 'strike'} disabled={view.finished}
+        {state.kind !== 'ordered' && inReach > 0 && <Action label="Strike…" hotkey="S" keyShortcuts="S" primary={strikePrimary && !quiet} expanded={shown === 'strike'} disabled={view.finished}
           onClick={() => togglePick('strike')}
           tip={`${unlimited ? 'Choose a visible enemy from the list or map.' : `Pick a target within ${range} tiles, on the list or on the map.`} The target can't hit back.${fighter ? ' A Fighter that strikes does not intercept this turn.' : ''}`} />}
         {state.kind !== 'ordered' && <Action label="Recon…" icon="unit-scout" hotkey="A" keyShortcuts="A" expanded={shown === 'recon'} disabled={!!reconWhy}
@@ -177,10 +184,10 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
         <div className="unit-orders">
           {(showHold || showSkip || healOffered) && <div className={`act-pair${healOffered ? ' has-heal' : ''}${showHold ? '' : ' no-hold'}`}>
             {showHold && <Action label={holdLabel} icon={fighter && !asleep ? 'fortify' : 'mark-sleep'} hotkey="F" keyShortcuts="F" disabled={view.finished}
-              primary={holdPrimary} active={answered}
+              primary={holdPrimary && !quiet} active={answered}
               onClick={toggleHold}
               tip={asleep ? 'Ask for orders again now.' : fighter ? `Stay on guard: it intercepts enemy air strikes within ${guardRange(plane.kind)} tiles of this city, and wakes when an enemy comes within ${range} tiles.` : unlimited ? 'Wait: it stops asking each turn and wakes when an enemy is visible.' : `Wait: it stops asking each turn and wakes when an enemy is within ${range} tiles.`} />}
-            {healOffered && <Action label="Heal" icon="mark-heal" hotkey="H" keyShortcuts="H" disabled={view.finished} primary={healPrimary} active={healing}
+            {healOffered && <Action label="Heal" icon="mark-heal" hotkey="H" keyShortcuts="H" disabled={view.finished} primary={healPrimary && !quiet} active={healing}
               onClick={() => healAir(plane.id)}
               tip="Rests in its hangar until full health, then asks for orders again." />}
             {showSkip && <Action label="Skip this turn" icon="mark-skip" hotkey="Space" keyShortcuts="Space" disabled={view.finished} active={answered}
@@ -209,26 +216,27 @@ export function AirWing({ city, view, planeId }: { city: CityView; view: PlayerV
       {shown === 'strike' && client && <ul ref={revealPicker} className="air-targets" aria-label={unlimited ? `${name} targets on the map` : `${name} targets within ${range} tiles`}>
         {(() => {
           // The badge shows the real relation (an ally reads Alliance), apart from whether a strike needs a declaration first.
-          const wars = queuedWarTeams(view, orders);
+          const w = warForecast(client, view, orders, errors);
           const promote = pendingPromote ? [{ unit: plane.id, perk: pendingPromote.perk }] : undefined;
-          const targets = strikeTargets(reach.hostile, reach.peaceful, (at) => wars.length > 0
-            ? client.forecast(view.me, plane.id, at, 'Ranged', promote, wars)
-            : client.forecast(view.me, plane.id, at, 'Ranged', promote))
+          const targets = strikeTargets(reach.hostile, reach.peaceful, (at) => w.forecast(plane.id, at, 'Ranged', promote))
             .map((t) => ({ ...t, relation: t.peace ? relationKindOf(view, t.spot.owner) ?? 'Peace' : 'War' as const }));
           return targets.length === 0
             ? <li className="hint">{noTargetReason(view, city, plane.kind, orders)}</li>
             : targets.map((t) => <li key={`${t.at.q},${t.at.r}`}>
               <button className={`air-target ${t.peace ? 'at-peace' : 'at-war'}${air.hover && hexEq(air.hover, t.at) ? ' lit' : ''}`} data-relation={t.relation} onPointerEnter={() => ring(t.at)} onPointerLeave={() => ring(null)} onFocus={() => ring(t.at)} onBlur={() => ring(null)}
                 onClick={() => (t.peace ? promptWar(t.spot.team, plane.id, t.at, true, true) : order({ type: 'AirStrike', plane: plane.id, target: t.at }))}>
-                <b>{t.name}</b>
+                <b>{spotTitle(t.name)}</b>
                 <span className="muted air-where">{distance(t.at, city.pos)} tiles {bearing(city.pos, t.at)}</span>
                 <span className="air-forecast">{t.peace ? <RelationBadge kind={t.relation === 'Alliance' ? 'Alliance' : 'Peace'} quiet />
                   : <RelationBadge kind="War" text={t.forecast ? 'War' : 'War declared'} quiet />}
                   <span className="air-sep" aria-hidden="true">·</span>
-                  {t.peace ? 'Declare War and strike'
-                  : !t.forecast ? 'The strike happens once the war begins'
-                  : t.forecast.air_defence ? <>Air Defence stops the strike: your {name} loses <Amounts text={`${t.forecast.air_defence.expected_damage_to_attacker} health`} />{t.forecast.air_defence.loss_chance > 0 ? ' and is destroyed' : ''} · its strength {t.forecast.air_defence.interceptor_strength} against your {t.forecast.air_defence.striker_strength}</>
-                  : <><Amounts text={strikeOutcome(t.forecast, view.cities.some((c) => hexEq(c.pos, t.at)), itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === t.spot.owner)?.faction))} />{t.forecast.win_chance < 100 && t.forecast.city_hp_percent != null ? ` · ${name}s deal ${t.forecast.city_hp_percent}% damage to city health` : ''}</>}</span>
+                  {t.peace ? peaceStrikeText(view, t.spot.team, orders)
+                  : !t.forecast ? 'The strike happens once the War starts'
+                  : t.forecast.air_defence ? <>{t.forecast.air_defence_teammate ? 'Air Defence may stop it: your' : 'Air Defence stops it: your'} {name} {t.forecast.air_defence.loss_chance >= 100 ? 'is destroyed' : <>loses <Amounts text={`${t.forecast.air_defence.expected_damage_to_attacker} health`} /></>}{t.forecast.air_defence_teammate
+                    // Both outcomes, as on the card (#2539): what this strike alone does if the Air Defence meets another first.
+                    ? <> (your strength {t.forecast.air_defence.striker_strength} against {t.forecast.air_defence.interceptor_strength}). If not: <Amounts text={strikeOutcome({ ...t.forecast, ...t.forecast.landed }, view.cities.some((c) => hexEq(c.pos, t.at)), itemName({ kind: 'Building', building: 'Walls' }, factionIfMet(view, t.spot.owner)))} /></>
+                    : <> · your strength {t.forecast.air_defence.striker_strength} against {t.forecast.air_defence.interceptor_strength}</>}</>
+                  : <><Amounts text={strikeOutcome(t.forecast, view.cities.some((c) => hexEq(c.pos, t.at)), itemName({ kind: 'Building', building: 'Walls' }, factionIfMet(view, t.spot.owner)))} />{t.forecast.win_chance < 100 && t.forecast.city_hp_percent != null ? ` · ${name}s deal ${t.forecast.city_hp_percent}% damage to city health` : ''}</>}</span>
               </button>
             </li>);
         })()}

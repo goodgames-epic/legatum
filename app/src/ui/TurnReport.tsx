@@ -1,10 +1,11 @@
 import { CALENDAR_NOTE, calendarLabel } from '../data';
 import { useCelebration } from '../celebrate/MomentLane';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useFightsPlaying } from '../celebrate/FightStrip';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { laneDrop } from '../celebrate/laneDrop';
-import { stepReport, toggleLastTurnReport, useGame, viewedReport } from '../store';
+import { isGodView, isReadOnlyObserver, stepReport, toggleLastTurnReport, useGame, viewedReport } from '../store';
 import {
-  CATEGORY_LABEL, contextFromViews, filterLines, groupLines, lineSegments, toneCounts,
+  CATEGORY_LABEL, contextFromViews, filterLines, groupLines, keepTurns, lineSegments, toneCounts,
   type EventCategory, type ReportFilter, type ReportLine, type Tone,
 } from '../format';
 import { EmpireMark } from './EmpireIdentity';
@@ -40,9 +41,10 @@ export function chipCounts(lines: ReportLine[]): { text: string; tone: Tone }[] 
  */
 export function LastTurnButton({ className = '' }: { className?: string }) {
   const report = useGame((s) => s.report);
-  const open = useGame((s) => s.reportOpen);
+  const requested = useGame((s) => s.reportOpen);
+  const open = !useReportHeldBack() && requested;
   const seat = useGame((s) => s.seat);
-  const godView = useGame((s) => (s.observer.active && s.observer.perspective === 'god') || (s.spectator.unlocked && s.spectator.perspective === 'god'));
+  const godView = useGame(isGodView);
   const touch = useCoarsePointer();
   const views = useGame((s) => s.views);
   const counts = useMemo(() => {
@@ -65,6 +67,29 @@ export function LastTurnButton({ className = '' }: { className?: string }) {
   );
 }
 
+/** Up to 960 px the report takes the left column: over the unit and city panel (touch.css). */
+const COLUMN_QUERY = '(min-width: 700px) and (max-width: 960px)';
+const matches = (query: string) => !!globalThis.matchMedia?.(query).matches;
+const reportTakesColumn = () => matches(COLUMN_QUERY);
+/** A media query, followed while the window is resized. */
+const useWindowIs = (query: string) => useSyncExternalStore(useCallback((changed: () => void) => {
+  const media = globalThis.matchMedia?.(query);
+  media?.addEventListener?.('change', changed);
+  return () => media?.removeEventListener?.('change', changed);
+}, [query]), () => matches(query), () => false);
+/** Up to this height a story card leaves the report under it a heading and no whole line to read (#2535). */
+const SHORT_QUERY = '(max-height: 800px)';
+/**
+ * Is a requested report waiting for the turn's story cards? The first card always holds it; a tall window then shows it
+ * under the later ones, a short one shows it once they end. A card reopened from the report's own line leaves it up.
+ */
+function useReportHeldBack(embedded = false): boolean {
+  const { active, holding } = useCelebration();
+  const reopened = useGame((s) => !!s.unlockReopen || !!s.eraReopen);
+  const short = useWindowIs(SHORT_QUERY);
+  return holding || (short && !embedded && !reopened && !!active && active.tier !== 'minor');
+}
+
 /** Drawer with a turn's events, grouped and filterable, steppable through recent turns; click a line to jump there. */
 export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   const report = useGame(viewedReport);
@@ -72,9 +97,13 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   const history = useGame((s) => s.reportHistory);
   const reportFocus = useGame((s) => s.reportFocus);
   const requested = useGame((s) => s.reportOpen);
-  const godView = useGame((s) => (s.observer.active && s.observer.perspective === 'god') || (s.spectator.unlocked && s.spectator.perspective === 'god'));
-  const { holding } = useCelebration();
-  const open = requested && !holding;
+  const godView = useGame(isGodView);
+  // An observer and an eliminated player have no This Turn panel to name.
+  const observing = useGame(isReadOnlyObserver);
+  // Someone watching AI empires has no side: the playback bar picks whose news this is, so there is no Mine or Team.
+  const watching = useGame((s) => s.observer.active);
+  const heldBack = useReportHeldBack(embedded);
+  const open = requested && !heldBack;
   const seat = useGame((s) => s.seat);
   const views = useGame((s) => s.views);
   const set = useGame((s) => s.set);
@@ -89,7 +118,9 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
-  // A wide leader ribbon (8 empires at 1000 px) reaches over the report: move the report below it (#2167).
+  const storyCard = useCelebration().active, fighting = useFightsPlaying();
+  // A wide leader ribbon (8 empires at 1000 px) reaches over the report: move the report below it (#2167). Measured again
+  // as a story card or the fight strip above it leaves, before the camera reads where the report stands (#2535).
   useLayoutEffect(() => {
     if (!open || !report || embedded) return;
     const el = panelRef.current, game = el?.closest<HTMLElement>('.game');
@@ -105,13 +136,16 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     observer.observe(ribbon);
+    // The fight strip comes and goes in the lane above, and moves the report without resizing it.
+    const lane = game.querySelector('.moment-lane');
+    if (lane) observer.observe(lane);
     window.addEventListener('resize', measure);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', measure);
       game.style.removeProperty('--report-drop');
     };
-  }, [open, report, embedded]);
+  }, [open, report, embedded, storyCard, fighting]);
   useEffect(() => {
     if (!open || !reportFocus) return;
     setFilter('team');
@@ -123,6 +157,15 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     if (!requested) set({ reportTurn: null, reportArrow: null });
   }, [requested, set]);
+  // Choosing something closes the report where it hides the panel, also while a celebration still holds the report back:
+  // the choice ends the celebration, and the report would open over the panel just chosen. Picking the same thing again
+  // counts: callers pass a new object to `select`.
+  useEffect(() => {
+    if (!requested || embedded) return;
+    return useGame.subscribe((s, prev) => {
+      if (s.reportOpen && s.selection && s.selection !== prev.selection && reportTakesColumn()) set({ reportOpen: false });
+    });
+  }, [requested, embedded, set]);
   useEffect(() => { setExpanded(null); }, [report]);
   // An opened line's detail is brought into view (#2174: near the bottom at 1000x600 it opened below the fold).
   // 'nearest' leaves the list where it is when the detail is already fully visible.
@@ -146,7 +189,7 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   const solo = embedded && !!ctx && ctx.team.length <= 1;
   const teamShows = (f: ReportFilter) => !!report && !!ctx && groupLines(filterLines(report.lines[seat] ?? [], f, ctx)).some((g) => !hidden.has(g.category));
   const auto: ReportFilter = solo ? 'mine' : 'team';
-  const filter: ReportFilter = picked === null ? (teamShows(auto) ? auto : 'all') : solo && picked === 'team' ? 'mine' : picked;
+  const filter: ReportFilter = watching ? 'all' : picked === null ? (teamShows(auto) ? auto : 'all') : solo && picked === 'team' ? 'mine' : picked;
   const lines = report && ctx ? filterLines(report.lines[seat] ?? [], filter, ctx) : [];
   const groups = groupLines(lines);
   if (!open || !report) return null;
@@ -158,7 +201,8 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
   const newer = index >= 0 && index < history.length - 1 ? history[index + 1] : null;
   const isLatest = report === latest;
   const close = () => set({ reportOpen: false });
-  const kicker = <div className="report-kicker">{isLatest ? 'Latest' : `${(latest?.turn ?? report.turn) - report.turn} turn${(latest?.turn ?? report.turn) - report.turn === 1 ? '' : 's'} ago`}</div>;
+  const turnsAgo = (latest?.turn ?? report.turn) - report.turn;
+  const age = !isLatest && <span className="report-age">{turnsAgo} turn{turnsAgo === 1 ? '' : 's'} ago</span>;
   const show = (l: ReportLine) => {
     if (!l.at) return;
     jumpTo(l.at, true);
@@ -169,16 +213,15 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
 
   return (
     <aside ref={panelRef} className="report" data-dismissible="report" data-overlay-slot={embedded ? undefined : 'story-report'} aria-label="Turn report" data-report-turn={report.turn} onKeyDown={(e) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+      if (e.key === 'Escape' && !e.repeat) { e.preventDefault(); e.stopPropagation(); close(); }
     }}>
       <div className={`report-head${embedded ? ' compact' : ''}`}>
         <div className="report-head-main">
-          {!embedded && kicker}
-          {!embedded && <h3>Turn report</h3>}
+          {!embedded && <div className="report-title"><h3>Turn report</h3>{age}</div>}
           <div className="report-stepper" role="group" aria-label="Turn">
             <button className="icon-btn report-step" disabled={!older} onClick={() => stepReport(-1)}
               aria-label={older ? `Previous turn: turn ${older.turn}` : 'No earlier report'} title={older ? `Turn ${older.turn} ([)` : `Reports are kept for the last ${history.length} turns`}>{'\u25C0\uFE0E'}</button>
-            <span className="report-turn" title={CALENDAR_NOTE}>Turn {report.turn} · {calendarLabel(report.turn)}{embedded && kicker}</span>
+            <span className="report-turn" title={CALENDAR_NOTE}>Turn {report.turn} · {calendarLabel(report.turn)}{embedded && age}</span>
             <button className="icon-btn report-step" disabled={!newer} onClick={() => stepReport(1)}
               aria-label={newer ? `Next turn: turn ${newer.turn}` : 'This is the latest report'} title={newer ? `Turn ${newer.turn} (])` : 'Latest report'}>{'\u25B6\uFE0E'}</button>
           </div>
@@ -192,13 +235,13 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
         </button>}
       </div>
       <div className="report-filters" id="report-filters" hidden={embedded && !filtersOpen}>
-        <div className="seg small">
+        {!watching && <div className="seg small">
           {((solo ? ['mine', 'all'] : ['mine', 'team', 'all']) as ReportFilter[]).map((f) => (
             <button key={f} className={filter === f ? 'on' : ''} aria-pressed={filter === f} onClick={() => setFilter(f)}>
               {f === 'mine' ? 'Mine' : f === 'team' ? 'Team' : 'Everyone'}
             </button>
           ))}
-        </div>
+        </div>}
         <div className="chips">
           {groups.map(({ category: c, lines: categoryLines }) => (
             <button
@@ -264,7 +307,7 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
                             ? <b key={k} className={`hp-delta ${p.tone}`}>{p.text}</b>
                             : p.literal
                               ? <span key={k}>{p.text}</span>
-                              : <span key={k}><Amounts text={p.text} /></span>)}
+                              : <span key={k}><Amounts text={keepTurns(p.text)} /></span>)}
                         </span>
                       </span>
                       {l.details.length > 0 && <span className="rline-more">{isOpen ? '−' : '+'}</span>}
@@ -274,7 +317,7 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
                     {l.reopenEra && <button className="link rline-show-card" onClick={() => useGame.getState().reopenEra(l.reopenEra!.era, l.reopenEra!.first, l.reopenEra!.age)}>{l.reopenEra.age != null ? 'Show score check' : 'Show card'}</button>}
                     {l.openLedger && <button className="link rline-show-card" onClick={() => set({ vpExpanded: true })}>Score ledger</button>}
                     {l.reopenHold && <button className="link rline-show-card" onClick={() => set({ holdReopen: l.reopenHold! })}>Show card</button>}
-                    {l.openInboxTeam !== undefined && <button className="btn primary" onClick={() => set({
+                    {l.openInboxTeam !== undefined && <button className="btn" onClick={() => set({
                       diplomacyOpen: true, diplomacyTeam: l.openInboxTeam!, reportOpen: false,
                     })}>Open Diplomacy</button>}
                     {l.details.length > 0 && (
@@ -290,7 +333,7 @@ export function TurnReport({ embedded = false }: { embedded?: boolean }) {
             </div>
           ))}
       </div>
-      {!touch && <div className="report-foot muted">Reopen any time: <b>Turn report</b> in This Turn, or <Kbd>L</Kbd></div>}
+      {!touch && <div className="report-foot muted">Reopen any time: <b>Turn report</b>{observing ? '' : ' in This Turn,'} or <Kbd>L</Kbd></div>}
     </aside>
   );
 }

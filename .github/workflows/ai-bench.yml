@@ -35,7 +35,7 @@ on:
         default: "30"
         type: string
       shards:
-        description: "Number of parallel runners (1..16)"
+        description: "Number of parallel runners (1..20)"
         required: false
         default: "10"
         type: string
@@ -74,15 +74,29 @@ on:
         required: false
         default: ""
         type: string
+      skip_baseline_cache:
+        description: "Force a cold baseline run instead of reusing cached baseline shard results"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build baseline & candidate legatum-sim
+    # The two simulators build at the same time, each on its own runner.
+    name: Build ${{ matrix.role }} legatum-sim
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - role: base
+            ref: ${{ inputs.baseline_ref }}
+          - role: cand
+            ref: ${{ inputs.candidate_ref }}
+    # Each output is set by one role only.
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
@@ -95,17 +109,28 @@ jobs:
       factions: ${{ steps.plan.outputs.factions }}
       rotate_factions: ${{ steps.plan.outputs.rotate_factions }}
       include_faction: ${{ steps.plan.outputs.include_faction }}
-      baseline_sha: ${{ steps.build_base.outputs.sha }}
-      candidate_sha: ${{ steps.build_cand.outputs.sha }}
+      base_config_hash: ${{ steps.plan.outputs.base_config_hash }}
+      baseline_sha: ${{ steps.ref.outputs.base }}
+      candidate_sha: ${{ steps.ref.outputs.cand }}
     steps:
-      - name: Checkout baseline
+      - name: Checkout ${{ matrix.role }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.baseline_ref }}
+          ref: ${{ matrix.ref }}
           persist-credentials: false
+
+      - name: Resolve SHA
+        id: ref
+        env:
+          ROLE: ${{ matrix.role }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "$ROLE=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Validate inputs and build unsigned-safe shard plan
         id: plan
+        if: matrix.role == 'base'
         env:
           IN_SHARDS: ${{ inputs.shards }}
           IN_SEED_START: ${{ inputs.seed_start }}
@@ -117,9 +142,10 @@ jobs:
           IN_FACTIONS: ${{ inputs.factions }}
           IN_ROTATE_FAC: ${{ inputs.rotate_factions }}
           IN_INCLUDE_FAC: ${{ inputs.include_faction }}
+          IN_BASE_SEARCH: ${{ inputs.baseline_search }}
         run: |
           python3 - <<'PY'
-          import json, os, re, sys
+          import hashlib, json, os, re, sys
 
           U64_MAX = (1 << 64) - 1
           shards = int(os.environ["IN_SHARDS"])
@@ -135,8 +161,8 @@ jobs:
           if random_all_fac and (all_fac or raw_factions or rotate_fac or include_fac):
               sys.exit("random_all_factions cannot be combined with all_factions, factions, rotate_factions, or include_faction")
 
-          if not (1 <= shards <= 16):
-              sys.exit(f"shards must be 1..16, got {shards}")
+          if not (1 <= shards <= 20):
+              sys.exit(f"shards must be 1..20, got {shards}")
           if not (1 <= games <= 160):
               sys.exit(f"games_per_shard must be 1..160, got {games}")
           if not (2 <= players <= 8):
@@ -177,6 +203,20 @@ jobs:
               }
               for i in range(shards)
           ]
+          base_cfg = {
+              "players": players,
+              "difficulty": diff,
+              "all_factions": all_fac,
+              "random_all_factions": random_all_fac,
+              "factions": factions,
+              "rotate_factions": rotate_fac,
+              "include_faction": include_fac,
+              "baseline_search": os.environ["IN_BASE_SEARCH"],
+          }
+          base_cfg_hash = hashlib.sha256(
+              json.dumps(base_cfg, sort_keys=True, separators=(",", ":")).encode("utf-8")
+          ).hexdigest()[:24]
+
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"shards={json.dumps(plan)}\n")
               out.write(f"shard_count={shards}\n")
@@ -189,60 +229,61 @@ jobs:
               out.write(f"factions={factions}\n")
               out.write(f"rotate_factions={'true' if rotate_fac else 'false'}\n")
               out.write(f"include_faction={include_fac}\n")
+              out.write(f"base_config_hash={base_cfg_hash}\n")
           PY
 
+      - name: Restore cached binary
+        id: bin_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ai-bench-cache/legatum-sim
+          key: ai-bench-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.ref.outputs.sha }}
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.bin_cache.outputs.cache-hit != 'true'
         with:
           key: ai-bench-sim
 
-      - name: Build baseline legatum-sim
-        id: build_base
-        run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          cargo build --release -p legatum-sim
-          mkdir -p /tmp/ai-bench-bins
-          cp target/release/legatum-sim /tmp/ai-bench-bins/legatum-sim-base
-
-      - name: Checkout candidate
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ inputs.candidate_ref }}
-          persist-credentials: false
-
-      - name: Build candidate legatum-sim
-        id: build_cand
-        run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          cargo build --release -p legatum-sim
-          cp target/release/legatum-sim /tmp/ai-bench-bins/legatum-sim-cand
-
-      - name: Verify requested roster flag in both binaries
-        if: steps.plan.outputs.include_faction != '' || steps.plan.outputs.random_all_factions == 'true'
+      - name: Build legatum-sim
         env:
-          BASE_REF: ${{ inputs.baseline_ref }}
-          CAND_REF: ${{ inputs.candidate_ref }}
-          RANDOM_ALL_FACTIONS: ${{ steps.plan.outputs.random_all_factions }}
+          CACHED: /tmp/ai-bench-cache/legatum-sim
+          BIN: /tmp/ai-bench-bins/legatum-sim-${{ matrix.role }}
+          BIN_HIT: ${{ steps.bin_cache.outputs.cache-hit }}
+          SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ai-bench-cache /tmp/ai-bench-bins
+          if [ "$BIN_HIT" = "true" ] && [ -s "$CACHED" ]; then
+            echo "[cache hit] reusing compiled legatum-sim for ${SHA}"
+          else
+            cargo build --release -p legatum-sim
+            cp target/release/legatum-sim "$CACHED"
+          fi
+          cp "$CACHED" "$BIN"
+          chmod +x "$BIN"
+
+      - name: Verify requested roster flag
+        if: inputs.include_faction != '' || inputs.random_all_factions
+        env:
+          BIN: /tmp/ai-bench-bins/legatum-sim-${{ matrix.role }}
+          REF: ${{ matrix.ref }}
+          RANDOM_ALL_FACTIONS: ${{ inputs.random_all_factions }}
         run: |
           set -euo pipefail
           flag=--include-faction
           if [ "$RANDOM_ALL_FACTIONS" = "true" ]; then
             flag=--random-all-factions
           fi
-          check_flag() {
-            local binary="$1" ref="$2" help
-            help=$("$binary" --help)
-            if [[ "$help" != *"$flag"* ]]; then
-              echo "::error::${ref} does not support ${flag}; both refs must support this flag."
-              return 1
-            fi
-          }
-          check_flag /tmp/ai-bench-bins/legatum-sim-base "$BASE_REF"
-          check_flag /tmp/ai-bench-bins/legatum-sim-cand "$CAND_REF"
+          help=$("$BIN" --help)
+          if [[ "$help" != *"$flag"* ]]; then
+            echo "::error::${REF} does not support ${flag}; both refs must support this flag."
+            exit 1
+          fi
 
-      - name: Upload sim binaries
+      - name: Upload sim binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ai-bench-bins
+          name: ai-bench-bin-${{ matrix.role }}
           path: /tmp/ai-bench-bins/
           retention-days: 1
 
@@ -259,8 +300,17 @@ jobs:
       - name: Download sim binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ai-bench-bins
+          pattern: ai-bench-bin-*
+          merge-multiple: true
           path: /tmp/ai-bench-bins
+
+      - name: Restore cached baseline shard
+        id: base_cache
+        if: ${{ !inputs.skip_baseline_cache }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/shard-cache/base.json
+          key: ai-bench-base-v1-${{ needs.build.outputs.baseline_sha }}-${{ needs.build.outputs.base_config_hash }}-s${{ matrix.item.seed }}-g${{ needs.build.outputs.games_per_shard }}
 
       - name: Run paired games for shard ${{ matrix.item.shard }}
         env:
@@ -277,6 +327,9 @@ jobs:
           RANDOM_ALL_FACTIONS: ${{ needs.build.outputs.random_all_factions }}
           BASE_SEARCH: ${{ inputs.baseline_search }}
           CAND_SEARCH: ${{ inputs.candidate_search }}
+          BASELINE_SHA: ${{ needs.build.outputs.baseline_sha }}
+          BASE_CACHE_HIT: ${{ steps.base_cache.outputs.cache-hit }}
+          SKIP_BASE_CACHE: ${{ inputs.skip_baseline_cache }}
         run: |
           set -euo pipefail
           chmod +x /tmp/ai-bench-bins/legatum-sim-base /tmp/ai-bench-bins/legatum-sim-cand
@@ -311,8 +364,17 @@ jobs:
           fi
 
           echo "=== Shard $SHARD_PAD: seeds $SEED..$SEED_END ==="
-          /tmp/ai-bench-bins/legatum-sim-base "${BASE_ARGS[@]}"
-          cp /tmp/shard-out/base/*-run.json "/tmp/shard-upload/base_${SHARD_PAD}.json"
+          if [ "$BASE_CACHE_HIT" = "true" ] && [ -s /tmp/shard-cache/base.json ]; then
+            echo "[cache hit] reusing cached baseline shard for ${BASELINE_SHA} (seeds ${SEED}..${SEED_END})"
+            cp /tmp/shard-cache/base.json "/tmp/shard-upload/base_${SHARD_PAD}.json"
+          else
+            /tmp/ai-bench-bins/legatum-sim-base "${BASE_ARGS[@]}"
+            cp /tmp/shard-out/base/*-run.json "/tmp/shard-upload/base_${SHARD_PAD}.json"
+            if [ "$SKIP_BASE_CACHE" != "true" ]; then
+              mkdir -p /tmp/shard-cache
+              cp "/tmp/shard-upload/base_${SHARD_PAD}.json" /tmp/shard-cache/base.json
+            fi
+          fi
 
           /tmp/ai-bench-bins/legatum-sim-cand "${CAND_ARGS[@]}"
           cp /tmp/shard-out/cand/*-run.json "/tmp/shard-upload/cand_${SHARD_PAD}.json"

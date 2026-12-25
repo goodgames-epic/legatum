@@ -1,8 +1,8 @@
 // The phone-native shell: everything a phone draws over the full-bleed map. One bottom surface at a time, either the
 // command cluster, a tray or a sheet (docs/design/phone-native/02-spec.md, law 2).
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { isReadOnlyObserver, useGame } from '../store';
-import { useActivePlayClock, useCelebration, useStoryHolds } from './shared';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { isGodView, isReadOnlyObserver, useGame } from '../store';
+import { useActivePlayClock, useCelebration, useLoadFromFile, useStoryHolds, useStoryWaits } from './shared';
 import { NamePlate } from './moments/NamePlate';
 import { PayLayer } from './moments/PayPlate';
 import { RivalNotice } from './moments/RivalNotice';
@@ -45,6 +45,7 @@ export default function MobileShell() {
   const [turnOpen, setTurnOpen] = useState(false);
   const [more, setMore] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const loadFile = useLoadFromFile();
   const [menuDialog, setMenuDialog] = useState<MenuDialog | null>(null);
   const aiming = useGame((s) => s.mode !== 'normal');
   // The Victory race and an empire's page cover the map and own the bottom surface (pages/race/RaceLayer.tsx).
@@ -53,16 +54,20 @@ export default function MobileShell() {
   const readOnly = useGame(isReadOnlyObserver);
   // Watching AI against AI: the playback bar takes the command cluster's place (shell/PlaybackBar.tsx).
   const watching = useGame((s) => s.observer.active);
+  const godView = useGame(isGodView);
   // A page over the map (the race, Research) ends any aim, an aircraft's as a land unit's (the map drops that on the tap).
   useEffect(() => { if ((racing || research) && useGame.getState().air.what) useGame.getState().set({ air: { plane: null, what: null, hover: null } }); }, [racing, research]);
   useActivePlayClock();
-  const { reduced } = useCelebration();
+  const { active, reduced } = useCelebration();
   // `players`: the away plaque opens This turn scrolled to the away seat's row.
   const [turnFocus, setTurnFocus] = useState<'players' | null>(null);
   const openTurn = useCallback((focus: 'players' | null = null) => {
     useGame.getState().select(null); useGame.getState().set(focus ? { citiesOpen: false, reportOpen: false } : { citiesOpen: false });
     setMenuOpen(false); setTurnFocus(focus); setTurnOpen(true);
   }, []);
+  // Someone watching AI empires gets the latest report, whichever turn they last stepped back to. Playback pauses, so it
+  // holds still while they read (the sheet covers Pause).
+  const openReport = useCallback(() => { useGame.getState().observerPause(); useGame.getState().set({ reportOpen: true, reportTurn: null, reportFocus: undefined }); openTurn(); }, [openTurn]);
   const openPlayers = useCallback(() => openTurn('players'), [openTurn]);
   // The menu takes the bottom surface: whatever was selected, This turn and the report are put away first.
   const openMenu = useCallback(() => {
@@ -79,15 +84,27 @@ export default function MobileShell() {
   // The menu's Cities row opens the Cities and Army list (pages/EmpireListPage.tsx), never the desktop table.
   const listOpen = useGame((s) => s.citiesOpen);
   const closeList = useCallback(() => useGame.getState().set({ citiesOpen: false }), []);
-  // Opening the turn report from anywhere (a notice's details, the advisor) opens This turn on its report.
-  const reportShown = useGame((s) => s.reportOpen && !!s.report);
-  useEffect(() => { if (reportShown) openTurn(); }, [reportShown, openTurn]);
   // Ready that asks first (pending decisions, or a player away: turnReady.ts::requestReady) opens This turn with its
   // end-turn button armed and the reason above it; no review dialog (sheets/ThisTurnSheet.tsx).
   const reviewing = useGame((s) => !!s.endTurnConfirmation);
   useEffect(() => { if (reviewing) openTurn(); }, [reviewing, openTurn]);
   // The sheet waits behind the turn's story and any card that asks for a choice: it would cover their buttons.
   const waiting = useStoryHolds();
+  // Opening the turn report from anywhere (a notice's details, the advisor) opens This turn on its report. One that is
+  // due waits until the turn's story ends, as in a short desktop window: the sheet would cover the place a strip shows (#2535).
+  const reportShown = useGame((s) => s.reportOpen && !!s.report);
+  const stripOn = !!active && active.tier !== 'minor';
+  const storyOn = waiting || stripOn;
+  useEffect(() => { if (reportShown && !storyOn) openTurn(); }, [reportShown, storyOn, openTurn]);
+  // A control pressed while a strip plays ends the story; what it does wins over a due report, whose sheet would open
+  // first and take the button away before the tap lands (#2535). The turn medallion opens that report.
+  const pressed = (e: PointerEvent<HTMLElement>) => {
+    const control = stripOn && reportShown && e.target instanceof Element ? e.target.closest('button, a, [role="button"]') : null;
+    if (control && !control.closest('[data-moment-lane], .moment-lane, .m-turn')) useGame.getState().set({ reportOpen: false });
+  };
+  // While your fights play, a This turn that has to wait (an alarm or the story comes first) leaves the dock in place;
+  // the medallion then skips to what it waits for (#2241).
+  const fightsHoldTurn = useStoryWaits() && waiting;
   // Selecting anything puts away This turn and a unit's full card: the selection owns the bottom surface.
   useEffect(() => {
     setMore(false);
@@ -166,12 +183,12 @@ export default function MobileShell() {
   const city = view && selection?.kind === 'city' ? view.cities.find((c) => c.id === selection.id) : undefined;
   const ownCity = city && city.owner === view?.me && city.detail && !readOnly ? city : undefined;
   if (!view) return null;
-  const bottom = racing ? 'race' : menuOpen ? 'menu' : listOpen ? 'list' : turnOpen ? 'turn' : unit ? (more ? 'card' : promoting ? 'promote' : aim ? 'forecast' : 'tray')
+  const bottom = racing ? 'race' : menuOpen ? 'menu' : listOpen ? 'list' : turnOpen && !fightsHoldTurn ? 'turn' : unit ? (more ? 'card' : promoting ? 'promote' : aim ? 'forecast' : 'tray')
     : plane ? (promotingPlane ? 'promote' : 'air') : ownCity ? 'city' : city ? 'look' : 'command';
   return (
-    <div ref={root} className="m-shell" data-bottom={bottom}>
-      <Hud menu={<MenuMedallion open={menuOpen} onOpen={menuOpen ? closeMenu : openMenu} />} extras={<><RailReadouts view={view} /><AwayPlaque onOpen={openPlayers} /></>} />
-      {bottom === 'command' && (watching ? <PlaybackBar onOpenTurn={() => openTurn()} /> : <CommandCluster onOpenTurn={() => openTurn()} />)}
+    <div ref={root} className="m-shell" data-bottom={bottom} onPointerDownCapture={pressed}>
+      <Hud menu={<MenuMedallion open={menuOpen} onOpen={menuOpen ? closeMenu : openMenu} />} extras={<>{!godView && <RailReadouts view={view} />}<AwayPlaque onOpen={openPlayers} /></>} />
+      {bottom === 'command' && (watching ? <PlaybackBar onOpenTurn={openReport} /> : <CommandCluster onOpenTurn={() => { if (fightsHoldTurn) useGame.getState().skipFights(); openTurn(); }} />)}
       {bottom === 'tray' && unit && <UnitTray key={unit.id} unit={unit} view={view} onMore={() => setMore(true)} />}
       {bottom === 'promote' && unit && <PromotionTray key={unit.id} unit={unit} view={view} />}
       {bottom === 'promote' && plane && <PromotionTray key={plane.id} unit={plane} view={view} air />}
@@ -181,8 +198,8 @@ export default function MobileShell() {
       {bottom === 'city' && ownCity && <CitySurface key={ownCity.id} city={ownCity} view={view} />}
       {bottom === 'look' && city && <CityLookTray key={city.id} city={city} view={view} />}
       {bottom === 'turn' && !waiting && <ThisTurnSheet onClose={closeTurn} focus={turnFocus} />}
-      {bottom === 'race' && <RaceLayer view={view} under={menuOpen ? 'Menu' : listOpen ? 'Cities' : turnOpen ? 'This turn' : undefined} />}
-      {bottom === 'menu' && <MenuSheet onClose={closeMenu} onDialog={openMenuDialog} />}
+      {bottom === 'race' && <RaceLayer view={view} under={menuOpen ? 'Menu' : listOpen ? 'Cities' : turnOpen ? (watching ? 'Turn report' : 'This turn') : undefined} />}
+      {bottom === 'menu' && <MenuSheet onClose={closeMenu} onDialog={openMenuDialog} onLoadFile={loadFile.pick} />}
       {bottom === 'list' && <EmpireListPage view={view} onClose={closeList} />}
       {/* Research is a page over everything (pages/research/ResearchPage.tsx); the desktop research screen is not mounted. */}
       {research && <ResearchPage />}
@@ -190,7 +207,8 @@ export default function MobileShell() {
       <FreeTechLayer view={view} />
       {/* Paying an Age card, from the New Age plate, the Race page or the ledger (moments/PayPlate.tsx). */}
       <PayLayer view={view} reduced={reduced} />
-      {menuDialog === 'settings' && <SettingsPage modal onClose={() => setMenuDialog(null)} onAccount={() => setMenuDialog('account')} />}
+      {loadFile.question}
+      {menuDialog === 'settings' && <SettingsPage onClose={() => setMenuDialog(null)} onAccount={() => setMenuDialog('account')} />}
       {menuDialog === 'account' && <AccountPage onClose={() => setMenuDialog(null)} />}
       {menuDialog === 'earlier' && <EarlierTurnPage current={view.turn} onClose={() => setMenuDialog(null)} />}
       {/* The faction goal's confirm and a turn that will not finish are plates, never the desktop dialogs. */}

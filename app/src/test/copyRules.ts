@@ -20,6 +20,12 @@ export interface CopyRule {
 
 /** Mechanics-speak and code terms: describe what the player gets, not the integer maths behind it. */
 export const BANNED: CopyRule[] = [
+  { pattern: /\bcounterattack was split\b/i, reason: 'says how the damage is worked out, not who took it (plain-language review of PR 2378, 2026-12-22)', instead: '"The attackers shared its counterattack: −4 each"', source: true },
+  { pattern: /Lose \+/, reason: 'a loss with a plus sign reads both ways (plain-language review of PR 2359, 2026-12-21)', instead: '"Technologies others know stop getting cheaper: 2 technologies cost 40 more Science"', source: true },
+  { pattern: /\bowned (?:tile )?improvements\b/i, reason: 'owned is filler: whose they are is "your" (plain-language review of PR 2359, 2026-12-21)', instead: '"all your tile improvements"', source: true },
+  { pattern: /\bprotected turns\b/i, reason: 'jargon: say what leaving costs and for how long (plain-language review of PR 2349, 2026-12-21)', instead: '"Leaving costs 80 Gold in the Alliance\'s first 10 turns."', source: true },
+  { pattern: /\bCall to arms from\b/, reason: 'a label, not a sentence: say who asks what (plain-language review of PR 2349, 2026-12-21)', instead: '"Sparta calls you to war"', source: true },
+  { pattern: /\bnative (?:game )?screens\b|\bweb view\b/i, reason: 'how the app is built is not the player\'s business (plain-language review of PR 2328, 2026-12-21)', instead: '"New game screens", "classic screens"' },
   { pattern: /\bunchoose\b/i, reason: 'not a word (plain-language review of PR 2151, 2026-12-17)', instead: '"Remove", "2 chosen. Remove one first"', source: true },
   { pattern: /\b(?:Switzerland|Germany|Egypt|Greece|Rome|India|Japan|China|Russia|England|France|Spain|Persia|Celts|Mongols|Sparta|Byzantium|Inca|Aztecs|Carthage|Mali) city\b/, reason: 'a country name is not an adjective (city review, 2026-12-17, issue 2138)', instead: '"a Swiss city"', source: true },
   { pattern: /\bNo eligible\b/, reason: 'eligible is form language (plain-language review, 2026-12-17, issue 2138)', instead: '"No land tile of yours within 3 tiles can hold it."', source: true },
@@ -50,7 +56,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /\bjoin the new game\b/i, reason: 'a hosted save carries on from its saved turn; it is not a new game (plain-language review, 2026-11-27)', instead: '"host this save online, then others join it"', source: true },
   { pattern: /\bpayer is short\b|\bis short of Gold\b/i, reason: 'vague: short of what, and when (plain-language review of deals, 2026-11-25)', instead: '"If the payer cannot pay then, the offer ends."', source: true },
   { pattern: /\bwar duties\b/i, reason: 'jargon (plain-language review of deals, 2026-11-25)', instead: 'say what the treaty does, or leave it out', source: true },
-  { pattern: /\bEarliest activation\b/i, reason: 'mechanics-speak (UI review of deals, 2026-11-25)', instead: '"If they accept, it starts on turn 14."', source: true },
+  { pattern: /\bEarliest activation\b/i, reason: 'mechanics-speak (UI review of deals, 2026-11-25)', instead: '"If they accept, it can start on turn 14."', source: true },
   { pattern: /\bfoot soldiers?\b/i, reason: 'the class is the Melee line (plain-language review, 2026-11-25)', instead: '"melee units"', source: true },
   { pattern: /\bspare Food\b/i, reason: 'glossary: the Food beyond what a city eats is surplus Food (plain-language review, 2026-11-23)', instead: '"surplus Food"', source: true },
   { pattern: /\brace sidebar\b/i, reason: 'the panel is called the Victory race (master, 2026-11-22)', instead: '"Victory race"', source: true },
@@ -75,7 +81,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /\bvalid JSON\b/i, reason: 'a parser detail in a load failure (UI review, 2026-11-10)', instead: 'This file is not a Legatum save. Nothing was changed; choose another file or start a new game.' },
   { pattern: /^Error: /, reason: 'a stringified exception shown as player text (UI review, 2026-11-10)', instead: 'run the failure through loadErrorMessage' },
   { pattern: /\bunknown owner\b|\boff the map\b/i, reason: 'engine validation detail in a load failure (UI review, 2026-11-10)', instead: 'This save file is damaged and can\'t be loaded. Your save file is kept; ...' },
-  { pattern: /\bat the defen[cs]e ratio\b|\bscaled by the ratio\b/i, reason: 'the pooled city overflow rule was replaced by a per-hit carry in rules 27 (UI review, 2026-11-11)', instead: '"The hit that empties the city\'s health carries on to the garrison with the part of its damage the city did not absorb. Later hits strike the garrison in full."', source: true },
+  { pattern: /\bat the defen[cs]e ratio\b|\bscaled by the ratio\b/i, reason: 'the pooled city overflow rule was replaced by a per-hit carry in rules 27 (UI review, 2026-11-11)', instead: '"The hit that empties the city\'s health carries over to the garrison with the part of its damage the city did not absorb. Later hits strike the garrison in full."', source: true },
   { pattern: /\bPlayerId\b/, reason: 'engine identifier', instead: 'seat number' },
   { pattern: /first capture of it/i, reason: 'the original-capital rule said it as a count of captures (UI review, 2026-11-05)', instead: '"Hold it to score 1 VP."', source: true },
   { pattern: /\bbinds? (allies|you)\b/i, reason: 'unclear diplomacy effect', instead: 'changes how wars work' },
@@ -92,7 +98,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /\(theirs \w|\btheirs (?:rules|link)\b|\bTheirs is \S+, yours is\b|\byours (?:rules|link)\b/i, reason: 'a version mismatch written as a comparison table (UI review, 2026-11-21)', instead: '"This game is on version X and you have Y. Update the older one to play together."', source: true },
   { pattern: /Reconnect to the server/i, reason: 'players do not know there is a server (UI review, 2026-11-21)', instead: '"You can leave once you are connected again."', source: true },
   { pattern: /\bnone is legal\b/i, reason: 'mechanics-speak (UI review, 2026-11-03)', instead: 'say why no choice can be made', source: true },
-  { pattern: /is no betrayal and has no/i, reason: 'wordy decline rule', instead: 'Declining costs nothing', source: true },
+  { pattern: /is no betrayal and has no/i, reason: 'wordy decline rule', instead: '"Declining keeps your Alliance"', source: true },
   { pattern: /\bWait \(F\)|\bFortify(?: or|,) Wait\b|\bFortified or Waiting\b|\bWait\b.{0,60}\b(?:works for military and civilian|keeps? a unit|keeps civilians|is the primary on a unit|takes? a unit out of the order cycle)\b/, reason: 'units use Fortify (military) or Sleep (civilians) for this order (2026-12-06: Wait read like Skip this turn)', instead: 'Fortify or Sleep' },
   { pattern: /\b(Unlocks? (an? )?(Embassy|Academy)|Build an? (Embassy|Academy))\b/i, reason: 'removed buildings must not appear as live unlocks or build choices', instead: 'describe the remaining technology effect and Library of Alexandria route', source: true },
   { pattern: /\bgame menu\b/i, reason: 'the menu is called Menu (UI review, 2026-11-22)', instead: '"Menu → Save to file"', source: true },
@@ -113,7 +119,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /\b(Science|Gold|Food|Military|Economy|Balanced) will choose\b/, reason: 'the automation focus named as the one who chooses (UI review, 2026-10-31: "Science will choose when it empties")', instead: '"When it empties, the city picks a Science build."', source: true },
   { pattern: /\bbest available choice\b/i, reason: 'a stock phrase that hides why automation picked an item (UI review, 2026-10-31: "Horseman: Science focus, best available choice")', instead: 'the actual focus or civilian build value', source: true },
   { pattern: /\bSiege: No Siege\b/, reason: 'a reason line that repeats its own label (UI review, 2026-10-31)', instead: 'show the era gate where the price would be: "Mongols can buy Siege from the Medieval era."' },
-  { pattern: /\bHold it or rebase it\b/, reason: 'names two buttons that may be missing or disabled (UI review, 2026-11-05: Rebase was unavailable on the same card)', instead: 'name only the buttons on the card: "Wait for a target, or skip this turn."', source: true },
+  { pattern: /\bHold it or rebase it\b/, reason: 'names two buttons that may be missing or disabled (UI review, 2026-11-05: Rebase was unavailable on the same card)', instead: 'say why it has no target; the buttons say what to do', source: true },
   { pattern: /\bmultiplier\b/i, reason: 'maths jargon', instead: '"×2", "doubled", "half"', source: true },
   { pattern: /\bbase (strength|cost|price|melee|ranged|Production|Gold|Science|Food)\b/i, reason: '"base" is a tuning figure the player never sees', instead: 'the real number, or "before bonuses"', source: true },
   { pattern: /\badjusted (Production|price|cost)\b/i, reason: 'bookkeeping', instead: '"its Production cost"', source: true },
@@ -128,7 +134,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /Σ/, reason: 'a maths symbol', instead: '"added up"' },
   { pattern: /\bmax(imum)? \d|\(max\b|\bmin(imum)? \d|\(min\b/i, reason: 'abbreviation or maths', instead: '"up to 5", "at least 3"' },
   { pattern: /\bresp\.|\bw\/o?\b/i, reason: 'abbreviation', instead: 'the words' },
-  { pattern: /\bhalving\b|\bera.s siege\b/i, reason: 'the Walls and Siege rule in mechanics-speak (UI review, 2026-10-18)', instead: '"Walls take this hit at half damage", "Siege does full damage only up to level I"', source: true },
+  { pattern: /\bhalving\b|\bera.s siege\b/i, reason: 'the Walls and Siege rule in mechanics-speak (UI review, 2026-10-18)', instead: '"Level I Walls halve this hit", "Siege does full damage only up to level I"', source: true },
   { pattern: /\bWalls: [^.]{0,60}\bfires?\b/, reason: 'the city\'s shots are "City fire"; Walls only ever means the building (8.9.6 UI review, 2026-10-19)', instead: '"City fire: Athens fires first, about -40 health"', source: true },
   { pattern: /\bmedian score\b/i, reason: 'a statistics word on a player card (8.9.6 UI review, 2026-10-19: "Hard AI: median score N")', instead: '"a typical score of N", "most tries took N turns"', source: true },
   { pattern: /\bstockpil(e|es|ed|ing)\b|\bstored (Iron|Niter|Coal|Oil|Silicon)\b|\b(Iron|Niter|Coal|Oil|Silicon) (per|a|each) turn\b/i, reason: 'Strategic resources are supplied, not stored: there is no stockpile and no income (strategic supply, 2026-10-19)', instead: '"supplies 2 Iron", "uses 1 Iron", "Iron 5 / 6"', source: true },
@@ -170,6 +176,7 @@ export const BANNED: CopyRule[] = [
   { pattern: /\bwindows from your connection\b/i, reason: 'awkward, and the others may be other people on the same network (relay messages review)', instead: '"people on your internet connection"', source: true },
   { pattern: /\bsent too quickly\b|\btoo much (?:was )?sent\b/i, reason: 'passive network talk with no subject (relay messages review)', instead: '"You are sending too much, too fast."', source: true },
   { pattern: /\bcity fire hits\b/i, reason: 'a city fires; the verb is fixed (plain-language review of PR 2145, 2026-12-17)', instead: '"A city fires at the unit with the least health in range."', source: true },
+  { pattern: /\braw potential\b/i, reason: 'a code term for damage past the target\'s health (review of PR 2580, 2026-12-22)', instead: '"This attack can deal up to 31 damage"', source: true },
 ];
 
 /**

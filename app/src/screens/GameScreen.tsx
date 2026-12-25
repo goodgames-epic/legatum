@@ -1,7 +1,7 @@
 import { awayLine, awayPlayers } from '../awayPlayers';
 import { CelebrationProvider, MomentLane } from '../celebrate/MomentLane';
 import { PeopleIntro } from '../celebrate/PeopleIntro';
-import { lazy, memo, Suspense, useEffect, useState, type ComponentType } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { warmDiplomacyArt, warmSmallArt, warmTechTreeArt } from '../artWarm';
 import { isReadOnlyObserver, isSeatEliminated, seatSpectator, useGame } from '../store';
 import { MapCanvas } from '../map/MapCanvas';
@@ -96,6 +96,8 @@ import { ReclaimSeatButton } from '../ui/ReclaimSeatButton';
 import '../ui/sidebar.css';
 import { phoneDraws } from '../mobile/moments/plateText';
 import { deskShellOn } from '../desktop/flag';
+import { rustMapFlag } from '../rustmap/flag';
+import { loadRustMap } from '../rustmap/load';
 // Always-visible chrome is styled before it mounts: the minimap reads its size from these once (never from the lazy chunk).
 import '../desktop/desktop.css';
 import '../desktop/legacy.css';
@@ -121,6 +123,8 @@ export function GameErrorToast() {
 
 // Memoized sibling panels: clicking a unit/city or updating training/busy/connection state does not re-render unrelated panels.
 const MemoMapCanvas = memo(MapCanvas);
+// The Rust map behind its dev flag: its own chunk, so nobody else downloads it.
+const RustMap = lazy(() => loadRustMap());
 const MemoTopBar = memo(TopBar);
 const MemoMomentLane = memo(MomentLane);
 const MemoTurnReport = memo(TurnReport);
@@ -136,6 +140,42 @@ const MemoFreeTechsPrompt = memo(FreeTechsPrompt);
 const MemoPromotionModal = memo(PromotionModal);
 const MemoAdvisor = memo(Advisor);
 const MemoObserverBar = memo(ObserverBar);
+/** What is wrong with the seat's connection, then the way on; or who is away. A phone's full page and a narrow window's
+ * open panel start below it, so the banner publishes its height (mobile/shell/shared.css, online.css). */
+function ConnBanner({ why, waiting, away, children, testId }: { why: ReactNode; waiting?: boolean; away?: boolean; children?: ReactNode; testId?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current, game = el?.closest<HTMLElement>('.game');
+    if (!el || !game) return;
+    const publish = () => game.style.setProperty('--conn-h', `${el.offsetHeight}px`);
+    publish();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(publish);
+    observer?.observe(el);
+    return () => { observer?.disconnect(); game.style.removeProperty('--conn-h'); };
+  }, []);
+  return (
+    <div ref={ref} className={`conn-banner ${away ? 'away-banner' : 'closed-banner'}`} role="status" data-testid={testId}>
+      {waiting && <div className="spinner" />}
+      {away && <span className="conn-dot" aria-hidden />}
+      <div className="closed-why">{why}</div>
+      {children && <div className="closed-acts">{children}</div>}
+    </div>
+  );
+}
+
+const LeaveButton = () => <button className="btn quiet" onClick={() => useGame.getState().leaveOnline()}>Leave</button>;
+
+/** The connection is over and nothing retries (too many windows, or too many messages): why, and the way back in. */
+export function ClosedBanner() {
+  const reason = useGame((s) => s.net?.closedReason);
+  return (
+    <ConnBanner testId="closed-banner" why={<>You are disconnected from the game.{reason && <p>{reason}</p>}</>}>
+      <button className="btn primary" onClick={() => useGame.getState().rejoinOnline()}>Rejoin</button>
+      <LeaveButton />
+    </ConnBanner>
+  );
+}
+
 const MemoGameErrorToast = memo(GameErrorToast);
 
 const RightSidebar = memo(function RightSidebar() {
@@ -237,12 +277,15 @@ export function GameScreen({ phone }: { phone: boolean }) {
     };
   }, []);
 
+  const [rustMap, setRustMap] = useState(() => rustMapFlag());
+  const dropRustMap = useCallback(() => setRustMap(null), []);
+
   useGoalActionKey();
   if (me === null) return null;
 
   return (
     <CelebrationProvider><div className={`game${mobile ? ' mobile-game' : ''}${desk ? ' desk-game' : ''}${observerCleanHud ? ' observer-clean-hud' : ''}`} style={{ ['--seat' as string]: playerColor(me) }}>
-      <MemoMapCanvas shell={mobile} />
+      {rustMap ? <Suspense fallback={null}><RustMap webgl={rustMap === 'webgl2'} onFail={dropRustMap} shell={mobile} /></Suspense> : <MemoMapCanvas shell={mobile} />}
       <div className="seat-frame" />
       {!mobile && !desk && <MemoTopBar />}
       <MemoMomentLane phone={mobile ? PHONE_MOMENTS : undefined} />
@@ -292,33 +335,24 @@ export function GameScreen({ phone }: { phone: boolean }) {
       {!observerActive && !mobile && <LiveFeedbackPill />}
       {!mobile && <BusyOverlay />}
       {credentialRejected ? (
-        <div className="conn-banner">
-          Your saved seat credential is no longer valid.
+        <ConnBanner why="You no longer hold your seat.">
           <ReclaimSeatButton />
-          <button className="btn quiet" onClick={() => useGame.getState().leaveOnline()}>Leave</button>
-        </div>
+          <LeaveButton />
+        </ConnBanner>
       ) : conn === 'taken' ? (
-        <div className="conn-banner">
-          This seat is now being played in another window.
-          <button className="btn" onClick={() => useGame.getState().rejoinOnline()}>
-            Rejoin here
-          </button>
-          <button className="btn quiet" onClick={() => useGame.getState().leaveOnline()}>
-            Leave
-          </button>
-        </div>
+        <ConnBanner why="This seat is now being played in another window.">
+          <button className="btn primary" onClick={() => useGame.getState().rejoinOnline()}>Rejoin here</button>
+          <LeaveButton />
+        </ConnBanner>
+      ) : conn === 'closed' ? (
+        <ClosedBanner />
       ) : conn === 'open' && away && !mobile ? (
         // The phone shell says who is away on its supply rail (mobile/sheets/TurnExtras.tsx::AwayPlaque).
-        <div className="conn-banner away-banner" role="status" data-testid="away-banner">
-          <span className="conn-dot" aria-hidden /> {away}
-        </div>
+        <ConnBanner away testId="away-banner" why={away} />
       ) : (
         conn &&
-        conn !== 'open' &&
-        conn !== 'closed' && (
-          <div className="conn-banner">
-            <div className="spinner" /> Lost the connection to the host. Reconnecting… your orders are kept.
-          </div>
+        conn !== 'open' && (
+          <ConnBanner waiting why="Lost the connection to the host. Reconnecting… your orders are kept." />
         )
       )}
       {conn !== 'taken' && !mobile && <MemoGameErrorToast />}

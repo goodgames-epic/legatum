@@ -2,9 +2,12 @@
 // Race page): an empire's relation as its race row says it, the hold countdown's wording, and what each empire scores
 // with, one line per way to score. Pure: no JSX, no store.
 import { relationWith, warDeclaration } from './diplomacy';
+import { UNKNOWN_EMPIRE } from './empires';
 import { RULES } from './data';
+import { pluralName, upperFirst } from './plural';
+import { withThe } from './resources';
 import type { Faction, Order, OrderError, PlayerView } from './types';
-import { UNMET_NAME, type Progress, type VpEmpire, type VpModel, type VpRow } from './vpModel';
+import { type Progress, type VpEmpire, type VpModel, type VpRow } from './vpModel';
 
 /** What a race row says about the relation with its empire: a pin on the roundel, the words in its tooltip and name. */
 export interface RowRelation { kind: 'war' | 'peace' | 'alliance'; declared?: boolean; isNew?: boolean; text: string; title: string }
@@ -41,20 +44,22 @@ export function rowRelation(
   };
 }
 
-/** The countdown wording, one place: "You win in 7 turns" / "Mongols Kin wins in 1 turn" / "wins this turn". */
-export function holdWords(row: VpRow, { short = false }: { short?: boolean } = {}): string {
-  const left = row.hold!.left;
-  const when = left === 0 ? 'this turn' : `in ${left} turn${left === 1 ? '' : 's'}`;
-  if (short) return left === 0 ? 'wins now' : `wins in ${left}`;
+/** Whether a rival's name takes a plural verb: several peoples, or one named in the plural ("Mongols win"). Read from the name, which still lists a fallen team-mate; `members` doesn't. */
+export const rowIsPlural = (row: Pick<VpRow, 'label' | 'unmet'>) => !row.unmet && pluralName(row.label);
+
+/** When a hold wins, in words: "in 7 turns", "in 1 turn", "this turn". */
+export const holdWhen = (left: number): string => (left === 0 ? 'this turn' : `in ${left} turn${left === 1 ? '' : 's'}`);
+
+/** The countdown wording, one place: "You win in 7 turns" / "Rome wins in 1 turn" / "The Mongols win this turn". */
+export function holdWords(row: VpRow): string {
+  const wins = rowIsPlural(row) ? 'win' : 'wins';
   // An unmet holder's name is not public: only its VP is.
-  return `${row.isMine ? (row.members.length > 1 ? 'Your team wins' : 'You win') : `${row.unmet ? UNMET_NAME : row.label} wins`} ${when}`;
+  return `${row.isMine ? (row.members.length > 1 ? 'Your team wins' : 'You win') : `${upperFirst(row.unmet ? UNKNOWN_EMPIRE : withThe(row.label))} ${wins}`} ${holdWhen(row.hold!.left)}`;
 }
 
 /** The countdown with the fact first, for a narrow strip that must never cut it: "Wins in 7 turns", "You win in 1 turn". */
 export function holdHeadline(row: VpRow): string {
-  const left = row.hold!.left;
-  const when = left === 0 ? 'this turn' : `in ${left} turn${left === 1 ? '' : 's'}`;
-  return `${row.isMine ? (row.members.length > 1 ? 'Your team wins' : 'You win') : 'Wins'} ${when}`;
+  return `${row.isMine ? (row.members.length > 1 ? 'Your team wins' : 'You win') : 'Wins'} ${holdWhen(row.hold!.left)}`;
 }
 
 /** One way an empire scores, in words: its icon, what it is, what it holds or has done, its VP, and your own progress. */
@@ -79,6 +84,13 @@ function lostHow(faction: Faction | undefined): string {
   return 'can be lost';
 }
 
+/** Who holds a goal, after "held by": "you", "Rome", "the Mongols". */
+function holderWords(e: VpEmpire | undefined): string {
+  if (!e) return 'another empire';
+  if (e.isMe) return 'you';
+  return e.unmet ? UNKNOWN_EMPIRE : withThe(e.name);
+}
+
 export function ledgerLines(model: VpModel, e: VpEmpire): LedgerLine[] {
   if (e.unmet) return [];
   const lines: LedgerLine[] = [];
@@ -88,8 +100,10 @@ export function ledgerLines(model: VpModel, e: VpEmpire): LedgerLine[] {
   for (const s of goals) lines.push({ key: s.id, kind: 'goal', icon: s.icon, label: s.only && s.only !== e.id ? 'Held goal' : 'Faction goal', value: `${s.name}${s.live || s.held ? ` · held, ${lostHow(s.faction)}` : ' · done'}`, vp: s.vp });
   if (!ownScored) {
     const done = g.owners.length > 0;
-    const status = done ? `held by ${model.empires.find((x) => x.id === g.owners[0])?.name ?? 'another empire'}` : 'not yet';
-    lines.push({ key: g.id, kind: 'goal', icon: g.icon, label: 'Faction goal', value: `${g.name} · ${status}`, vp: 0, ...(e.isMe && g.progress && !done ? { progress: g.progress } : {}) });
+    const progress = e.isMe && !done ? g.progress : undefined;
+    // Your progress line already says it isn't done.
+    const status = done ? ` · held by ${holderWords(model.empires.find((x) => x.id === g.owners[0]))}` : progress ? '' : ' · not yet';
+    lines.push({ key: g.id, kind: 'goal', icon: g.icon, label: 'Faction goal', value: `${g.name}${status}`, vp: 0, ...(progress ? { progress } : {}) });
   }
   for (const s of model.works) {
     const f = s.facts.find((x) => x.id === e.id);

@@ -7,8 +7,10 @@ import { FixtureClient } from './test/fixtureEngine';
 import { onlineSaveFile, parseAutosave, useGame } from './store';
 import { setProductionQueue } from './orders';
 import { getPerfSummary, resetGamePerf } from './perfTelemetry';
-import { autosavesSettled, listAutosaves, readPendingOrders, resetAutosaveStoreForTests, writePendingOrders } from './platform/autosaveStore';
+import { autosavesSettled, listAutosaves, listCampaignTurns, readPendingOrders, resetAutosaveStoreForTests, writePendingOrders } from './platform/autosaveStore';
 import * as archive from './platform/archive';
+import { resetAccountStateForTest, setAccountsUrlForTest, setCampaignOwner, setKnownCloudRevision, syncAfterSignIn, verifySignInCode } from './platform/accounts';
+import { resumeCloudSave } from './platform/cloudResume';
 
 vi.mock('./client', async (orig) => ({
   ...(await orig<typeof import('./client')>()),
@@ -164,6 +166,17 @@ it('a new game replaces the old game\'s slots once its first save is in', async 
   const list = await listAutosaves();
   expect(list).toHaveLength(1);
   expect(list[0].campaign).not.toBe(first);
+});
+
+it("a new game keeps the old game's newest turn while the account has not had it", async () => {
+  await start();
+  await endTurn();
+  const [newest] = await listAutosaves();
+  setCampaignOwner(newest!.campaign, 'acc-A'); // Signed out, so nothing was sent.
+  await start('8');
+  await autosavesSettled();
+  expect((await listAutosaves()).map((r) => r.campaign)).not.toContain(newest!.campaign);
+  expect((await listCampaignTurns(newest!.campaign)).map((t) => t.id)).toEqual([newest!.id]);
 });
 
 it('Continue keeps the same game\'s slots', async () => {
@@ -355,4 +368,34 @@ it('a new game starts with no rewinds', async () => {
   useGame.setState({ rewinds: [{ at: '2026-11-22T19:10:00.000Z', from_turn: 4, to_turn: 2 }] });
   await start();
   expect(useGame.getState().rewinds).toEqual([]);
+});
+
+it("sends an opened cloud save's first upload against the revision just downloaded", async () => {
+  await start();
+  await autosavesSettled();
+  const [record] = await listAutosaves();
+  const bases: (string | undefined)[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/v1/auth/verify-code')) return Response.json({ token: 'a'.repeat(64), account: { id: 'acc-A', email: 'a@example.com' } });
+    if (init?.method === 'PUT') {
+      bases.push((init.headers as Record<string, string>)['X-Save-Base-Revision']);
+      return Response.json({ save: { campaignId: record.campaign, revision: 6, turn: 1, savedAt: record.savedAt } });
+    }
+    return url.endsWith('/v1/saves') ? Response.json({ saves: [] }) : new Response(record.text);
+  }));
+  setAccountsUrlForTest('https://accounts.example');
+  try {
+    expect((await verifySignInCode('a@example.com', '123456')).ok).toBe(true);
+    await syncAfterSignIn(); // Let the sync that sign-in starts finish, so the only upload is the opened save's.
+    // This device last synced revision 2; another device has since taken the game to 5.
+    setCampaignOwner(record.campaign, 'acc-A');
+    setKnownCloudRevision(record.campaign, 2);
+    const summary = { campaignId: record.campaign, revision: 5, turn: 1, savedAt: record.savedAt, label: 'Ann', rulesVersion: 1, sizeBytes: 1, updatedAt: 1 };
+    expect(await resumeCloudSave(summary)).toEqual({ ok: true });
+    await vi.waitFor(() => expect(bases).toEqual(['5']));
+  } finally {
+    setAccountsUrlForTest(null);
+    resetAccountStateForTest();
+  }
 });

@@ -1,3 +1,4 @@
+import { withThe } from '../resources';
 import { describe, expect, it, vi } from 'vitest';
 import * as cityFire from '../cityFire';
 import { FixtureClient } from '../test/fixtureEngine';
@@ -237,7 +238,7 @@ describe('one decision at a time', () => {
     unit.pos = city.pos;
     unit.occupation_lock = rival.id;
     city.occupation_lock = rival.id;
-    const people = ownerName(view, rival.id);
+    const people = withThe(ownerName(view, rival.id));
     const name = itemName({ kind: 'Unit', unit: unit.kind }, view.players.find((p) => p.id === view.me)!.faction);
     expect(advisorSuggestion(ctx(), seen, [])).toEqual({
       id: 'garrisonLock', title: `Your ${name} holds ${city.name}`,
@@ -350,6 +351,20 @@ describe('one decision at a time', () => {
     // A phone closes Research with its Done button, not Esc or Close.
     expect(advisorSuggestion({ ...ctx([{ type: 'SetResearch', tech }]), touch: true, phone: true, techOpen: true }, ['welcome', 'researchQueue'], [])?.steps[0])
       .toMatchObject({ instruction: 'Tap Done.', target: { kind: 'control', name: 'closeResearch' } });
+  });
+
+  it('a research goal answers the empty queue: close Research if it is open, else nothing about research (#2777)', async () => {
+    const { view, ctx } = await opening();
+    const goal: Order = { type: 'SetResearchGoal', tech: 'Gunpowder' };
+    const research = ['research', 'researchQueue', 'closeResearch'];
+    expect(advisorSuggestion({ ...ctx([goal]), techOpen: true }, ['welcome'], []))
+      .toMatchObject({ id: 'closeResearch', why: 'You are heading for Gunpowder. Your other decisions are on the map.' });
+    expect(research).not.toContain(advisorSuggestion(ctx([goal]), ['welcome'], [])?.id);
+    expect(research).not.toContain(advisorSuggestion({ ...ctx([goal]), researchQueueDrained: true }, ['welcome'], [])?.id);
+    // A standing goal: clearing the queue under it still leaves nothing to choose; clearing the goal asks again.
+    view.research.goal = 'Gunpowder';
+    expect(advisorSuggestion({ ...ctx([{ type: 'SetResearchQueue', techs: [] }]), techOpen: true }, ['welcome'], [])?.id).toBe('closeResearch');
+    expect(advisorSuggestion({ ...ctx([{ type: 'SetResearchGoal', tech: null }]), techOpen: true }, ['welcome'], [])?.id).toBe('research');
   });
 
   it('accepts a different build and research choice as that decision made', async () => {
@@ -479,7 +494,7 @@ describe('one decision at a time', () => {
       created_turn: view.turn, respond_by: view.turn + 2, relation_version: 0, gold: -20 }];
     const s = advisorSuggestion(ctx(), ['welcome'], []);
     expect(s).toMatchObject({ title: 'Answer this first', steps: [{ target: { kind: 'control', name: 'turn' } }] });
-    expect(s!.why).toMatch(new RegExp(`^Open Borders with .+: your units may enter each other’s land · asks 20 Gold · respond by turn ${view.turn + 2}$`));
+    expect(s!.why).toMatch(new RegExp(`^Open Borders with .+: your units may enter each other’s land · asks 20 Gold · answer by turn ${view.turn + 2}$`));
     expect(s!.why).not.toContain('Peace');
   });
 
@@ -519,6 +534,7 @@ describe('one decision at a time', () => {
     // Under attack, Walls work waits.
     const besieged = { ...capped, detail: { ...capped.detail!, walls_blocked: true } };
     expect(advisorWhy(upgrade, view, besieged)).toBe(`No Walls work can finish while ${city.name} is under attack. Production waits.`);
+    expect(advisorWhy({ ...upgrade, item: { kind: 'Building', building: 'WallsOfConstantinople' } }, view, besieged)).toMatch(/^No Walls of Constantinople work can finish while /);
     const unlockable = view.research.available.find((option) => view.research.unlocks.some((u) => u.tech === option.tech))?.tech;
     expect(advisorWhy({ type: 'SetResearch', tech: unlockable ?? tech }, view))
       .toMatch(unlockable ? /^.+ unlocks the .+\.$/ : /^Research gives your empire new choices\.$/);
@@ -569,6 +585,24 @@ describe('one decision at a time', () => {
     const wrongWonder = advisorSuggestion({ ...ctx([], { kind: 'city', id: city.id }, [wonderOrder]), placingBuild: { city: city.id, building: 'MaribDam', intent: 'build' } }, seen, []);
     expect(wrongWonder?.current).toBe(1);
     expect(view.turn).toBeGreaterThan(0);
+  });
+
+  it('sends a world wonder back to the tile that holds its progress, not the tile the plan picked', async () => {
+    const { city, ctx } = await opening();
+    const base = city.detail!.options[0];
+    const lost = { food: 0, production: 0, gold: 0, science: 0 };
+    const planned = { q: city.pos.q - 1, r: city.pos.r }, held = { q: city.pos.q + 1, r: city.pos.r }, other = { q: city.pos.q, r: city.pos.r + 1 };
+    const site = (tile: typeof held, building: 'GreatLibrary' | 'MaribDam', banked: number) =>
+      ({ ...base, item: { kind: 'Wonder' as const, tile, building }, wonder: { tile, lost }, cost: 360, production_stored: banked, production_banked: banked });
+    const heldSite = site(held, 'GreatLibrary', 0);
+    city.detail!.options.push(site(planned, 'GreatLibrary', 0), heldSite, site(other, 'MaribDam', 90));
+    const order: Order = { type: 'SetProduction', city: city.id, item: { kind: 'Wonder', tile: planned, building: 'GreatLibrary' } };
+    const steps = () => advisorSuggestion({ ...ctx([], { kind: 'city', id: city.id }, [order]), placingBuild: { city: city.id, building: 'GreatLibrary', intent: 'build' } }, ['welcome', 'tileImprovements'], [])?.steps;
+    // With no progress on this wonder, the plan's tile stands (another wonder's progress doesn't count).
+    expect(steps()?.[2].target).toEqual({ kind: 'tile', hex: planned });
+    Object.assign(heldSite, { production_stored: 60, production_banked: 60 });
+    expect(steps()?.[1].target).toMatchObject({ name: 'build', value: `w:GreatLibrary:${held.q},${held.r}` });
+    expect(steps()?.[2].target).toEqual({ kind: 'tile', hex: held });
   });
 
   it('on the phone shell, walks a terrain improvement with several free tiles through its tile aim', async () => {

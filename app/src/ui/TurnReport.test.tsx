@@ -5,6 +5,7 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CelebrationProvider } from '../celebrate/MomentLane';
+import { momentsForTurn } from '../celebrate/moments';
 import { FixtureClient } from '../test/fixtureEngine';
 import { pushReport, useGame, type TurnReport as Report } from '../store';
 import { contextFromViews, formatEvents } from '../format';
@@ -12,6 +13,8 @@ import type { Event, PlayerView } from '../types';
 import { SeatBar } from './SeatBar';
 import { TurnReport } from './TurnReport';
 import { handleGameKey } from '../screens/gameKeyHandler';
+import { handleOverlayKey } from '../gameplayKeys';
+import { followQueue } from '../map/queueCamera';
 
 let root: Root, host: HTMLDivElement;
 let view: PlayerView;
@@ -70,6 +73,25 @@ it('Last turn in This Turn shows how the turn went and reopens the report', () =
   expect($('.report')).toBeNull();
 });
 
+it('the footer names This Turn only for a player: an observer has no such panel', () => {
+  useGame.setState({ reportOpen: true });
+  render();
+  expect($('.report-foot')?.textContent).toBe('Reopen any time: Turn report in This Turn, or L');
+  act(() => useGame.setState((s) => ({ observer: { ...s.observer, active: true } })));
+  expect($('.report-foot')?.textContent).toBe('Reopen any time: Turn report or L');
+  // An eliminated player whose teammate plays on has no This Turn either.
+  const out = { ...view, players: view.players.map((p) => p.id === view.me ? { ...p, alive: false } : p) };
+  act(() => useGame.setState((s) => ({ observer: { ...s.observer, active: false }, views: [out] })));
+  expect($('.report-foot')?.textContent).toBe('Reopen any time: Turn report or L');
+});
+
+it('someone watching AI empires sees every line in the view they picked, with no Mine or Team to choose', () => {
+  useGame.setState((s) => ({ reportOpen: true, observer: { ...s.observer, active: true, perspective: 1 } }));
+  render();
+  expect($('.report .seg')).toBeNull();
+  expect($('.report .chip-count')).not.toBeNull();
+});
+
 it('shows the shared insignia on a promotion report line', () => {
   const mine = view.units.find((u) => u.owner === 0 && u.kind === 'Spearman')!;
   const promoted = report(3, [{ type: 'UnitPromoted', unit: mine.id, owner: 0, unit_kind: 'Spearman', level: 4, healed: 0, at: mine.pos }]);
@@ -84,10 +106,10 @@ it('the L key toggles the latest report and [ ] step through turns', () => {
   render();
   key('l');
   expect($('.report')?.dataset.reportTurn).toBe('2');
-  expect($('.report-kicker')?.textContent).toBe('Latest');
+  expect($('.report-age')).toBeNull();
   key('[');
   expect($('.report')?.dataset.reportTurn).toBe('1');
-  expect($('.report-kicker')?.textContent).toBe('1 turn ago');
+  expect($('.report-age')?.textContent).toBe('1 turn ago');
   expect($<HTMLButtonElement>('.report-step[aria-label^="Previous"], .report-step[aria-label="No earlier report"]')!.disabled).toBe(true);
   act(() => $<HTMLButtonElement>('.report-step[aria-label^="Next turn"]')!.click());
   expect($('.report')?.dataset.reportTurn).toBe('2');
@@ -195,12 +217,13 @@ it('a World Age line in the report opens the score ledger from its control', () 
 
 it('opening a line brings its detail into view (#2174)', () => {
   const rival = view.players.find((p) => p.team !== view.team)!.id;
-  const heal = report(3, [{ type: 'SpartaKillHeal', player: rival, unit: 9, victim_owner: 0, unit_kind: 'Pikeman', hp_healed: 31, healer_kinds: ['Spearman'] }]);
-  useGame.setState({ report: heal, reportHistory: pushReport([], heal), reportOpen: true });
+  const cityId = view.cities[0].id;
+  const capture = report(3, [{ type: 'CityCaptured', city: cityId, from: rival, to: 0 }]);
+  useGame.setState({ report: capture, reportHistory: pushReport([], capture), reportOpen: true });
   render();
   const scrolled: Element[] = [];
   const spy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) { scrolled.push(this); });
-  const row = [...host.querySelectorAll<HTMLElement>('.rline')].find((r) => r.textContent?.includes('healed'))!;
+  const row = [...host.querySelectorAll<HTMLElement>('.rline')].find((r) => /retook|captured/.test(r.textContent ?? ''))!;
   const text = row.querySelector<HTMLButtonElement>('.rline-text')!;
   act(() => text.click());
   const details = row.querySelector<HTMLElement>('.rline-details')!;
@@ -212,4 +235,38 @@ it('opening a line brings its detail into view (#2174)', () => {
   act(() => text.click());
   expect(details.hidden).toBe(true);
   expect(spy).not.toHaveBeenCalled();
+});
+
+it('in a narrow window a choice made while a celebration holds the report back cancels the report (#2535)', () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width: 960px'), addEventListener() {}, removeEventListener() {} }));
+  const city = view.cities.find((c) => c.owner === 0)!;
+  const ruin: Event = { type: 'RuinExplored', unit: 2, owner: 0, at: city.pos, reward: { kind: 'Gold', amount: 40, balance: 80, affordable: null } };
+  const held = { ...report(3, [ruin]), moments: [momentsForTurn([ruin], 0, null, view)] };
+  act(() => useGame.setState({ report: held, reportHistory: [held], reportOpen: true }));
+  render();
+  expect($('.report'), 'the celebration comes first').toBeNull();
+  expect(useGame.getState().reportOpen).toBe(true);
+  act(() => useGame.getState().select({ kind: 'city', id: city.id }));
+  expect(useGame.getState().reportOpen, 'the report never opens over the panel just chosen').toBe(false);
+  expect($('.report')).toBeNull();
+});
+
+it('while your fights play, Esc only skips them; the next Esc closes the report (#2428)', () => {
+  // The fights are held for their pictures: no strip on the page yet.
+  const queue = { beats: [], start: 0, end: 1000 };
+  const anim = { start: 0, duration: 0, hold: true, paths: new Map(), plan: { queue }, moments: null } as unknown as NonNullable<ReturnType<typeof useGame.getState>['anim']>;
+  useGame.setState({ reportOpen: true, anim });
+  render();
+  window.addEventListener('keydown', handleOverlayKey, true);
+  const stop = followQueue(anim, { canvas: document.createElement('canvas'), cam: { x: 0, y: 0, zoom: 1 }, glide: { current: 0 }, redraw: () => {}, covers: () => [], clearHover: () => {} });
+  const skipFights = vi.fn(() => useGame.setState({ anim: null }));
+  useGame.setState({ skipFights });
+  try {
+    key('Escape');
+    expect(skipFights).toHaveBeenCalledTimes(1);
+    expect($('.report'), 'the report stays').not.toBeNull();
+    key('Escape');
+    expect($('.report')).toBeNull();
+    expect(skipFights).toHaveBeenCalledTimes(1);
+  } finally { stop(); window.removeEventListener('keydown', handleOverlayKey, true); }
 });

@@ -2,9 +2,10 @@
 // (`client.suggestDealGold`) for Buy (lowest cost first) and Sell (highest Gold offer first).
 // Reuses core's `view.diplomacy.actions` and the AI's fogged valuation without duplicating rules.
 import type { GameClient } from './client';
+import { isNoGoldPlayer } from './data';
 import { bordersOpen, clampDealGold, dealsOn, eligibleTeamRecipients, freeExportableResource, freeGold, freeGpt, MAX_DEAL_GPT, pendingOutgoingResources, spareSupplyOf, theirExportableResource } from './deals';
 import { relationWith, sameDiplomaticAction, withoutOrdersTo } from './diplomacy';
-import { empireMembers, empireTitle, isTeamAlive } from './empires';
+import { empireMembers, headNamesIfMet, isTeamAlive, upkeepPrice, upkeepWaiver } from './empires';
 import { hiddenEmpire, OUTSTANDING, pendingOffer, pendingOfferReason, replacesText } from './offerStatus';
 import { STRATEGIC_RESOURCES } from './resources';
 import type { DealSuggestion, DiplomaticAction, Order, PlayerView, Relation, Resource, ResourceTerm, TeamId, TreatyKind } from './types';
@@ -49,7 +50,16 @@ export interface TradeRow {
   canOpenDeal: boolean;
   replaces: string | null;
   joinWar: string | null;
+  /** Gold a turn you would pay while it lasts (an Alliance's upkeep); absent when there is none. */
+  upkeep?: number;
+  /** Why none of it is due this turn (`upkeepWaiver`). */
+  waiver?: string | null;
 }
+
+/** The upkeep that comes on top of a Gold price, or null. With no Gold either way the upkeep is the price itself, and only its waiver is left to say. */
+export const upkeepNote = (row: TradeRow): string | null =>
+  (row.status !== 'willing' && row.status !== 'unaffordable') || !row.upkeep || row.gold === null ? null
+    : row.gold ? `You pay ${upkeepPrice(row.upkeep, row.waiver)}` : row.waiver ? row.waiver.replace(/^n/, 'N') : null;
 
 /**
  * "What would it take?": whether this client can quote an AI's deal price. Local games ask the
@@ -67,6 +77,27 @@ export function canQuoteDeal(client: Pick<GameClient, 'suggestDealGold' | 'reque
 export function aiDealTarget(view: PlayerView, team: TeamId): PlayerView['players'][number] | undefined {
   const living = empireMembers(view, team).filter((p) => p.alive);
   return living.length > 0 && living.every((p) => !p.is_human) ? living[0] : undefined;
+}
+
+const prices = new WeakMap<PlayerView, Map<string, DealSuggestion>>();
+/**
+ * What AI empire `team` asks for a `kind` offer now, as the deal page prices it: the Gold you add (0 when they take it as
+ * it stands), 'refused' when no Gold you have would do, or null when the answer isn't known at once (online games, a
+ * human empire, no live quotes).
+ */
+export function dealPrice(client: Pick<GameClient, 'suggestDealGold'> | null | undefined, view: PlayerView, orders: readonly Order[], team: TeamId, kind: TreatyKind): number | 'refused' | null {
+  if (typeof client?.suggestDealGold !== 'function') return null;
+  const target = aiDealTarget(view, team);
+  if (!target) return null;
+  const known = prices.get(view) ?? new Map<string, DealSuggestion>();
+  prices.set(view, known);
+  const key = `${team}:${kind}`;
+  const quote = known.get(key) ?? client.suggestDealGold(view.me, target.id, kind);
+  known.set(key, quote);
+  if (quote.unavailable) return null;
+  if (quote.no_answer || !quote.acceptable) return 'refused';
+  const gold = Math.max(0, clampDealGold(quote.gold));
+  return gold > 0 && (!quote.affordable || gold > freeGold(view, withoutOrdersTo(view, orders, team))) ? 'refused' : gold;
 }
 
 /**
@@ -93,7 +124,7 @@ function syntheticTradeAction(view: PlayerView, team: TeamId): DiplomaticAction 
   const blocked_reason = !met
     ? 'Not met yet.'
     : !rel || rel.state === 'War'
-      ? 'At War — make Peace first.'
+      ? 'At War: make Peace first.'
       : outstanding
         ? OUTSTANDING
         : null;
@@ -122,7 +153,7 @@ export function joinWarText(action: DiplomaticAction | undefined, view: PlayerVi
   if (!action || action.order.type !== 'ProposeTreaty' || action.order.kind !== 'Alliance') return null;
   const you = [...new Set((action.new_wars ?? []).filter((w) => w.team === view.team).map((w) => w.enemy))];
   if (!you.length) return null;
-  return `Joins you to the war against ${you.map((t) => empireTitle(view, t)).join(' and ')}`;
+  return `Joins you to the war against ${headNamesIfMet(view, you).join(' and ')}`;
 }
 
 /**
@@ -140,20 +171,20 @@ export function unavailableReason(view: PlayerView, team: TeamId, kind: TreatyKi
   return 'Not available right now.';
 }
 
-/** The treaty already holds, or the relation rules it out ("At War — make Peace first."); else null. */
+/** The treaty already holds, or the relation rules it out ("At War: make Peace first."); else null. */
 export function relationMisfit(view: PlayerView, team: TeamId, kind: TreatyKind, relation: Relation | undefined): string | null {
   if (kind === 'OpenBorders') {
     if (relation?.state === 'Alliance') return 'Borders are already open through your Alliance.';
     if (bordersOpen(view, team)) return 'Borders are already open.';
-    if (relation?.state === 'War') return 'At War — make Peace first.';
+    if (relation?.state === 'War') return 'At War: make Peace first.';
   } else if (kind === 'Peace') {
     if (relation?.state === 'Alliance') return 'Already allied.';
     if (relation?.state === 'Peace') return 'Already at Peace.';
   } else if (kind === 'Alliance') {
     if (relation?.state === 'Alliance') return 'Already allied.';
-    if (relation?.state === 'War') return 'At War — make Peace first.';
+    if (relation?.state === 'War') return 'At War: make Peace first.';
   } else if (kind === 'Trade') {
-    if (relation?.state === 'War') return 'At War — make Peace first.';
+    if (relation?.state === 'War') return 'At War: make Peace first.';
   }
   return null;
 }
@@ -251,6 +282,8 @@ export function buildQuickTradeRows(
       canOpenDeal: !view.finished,
       replaces: view.finished ? null : replacesText(view, orders, action.order),
       joinWar: joinWarText(action, view),
+      upkeep: action.upkeep && !isNoGoldPlayer(view) ? action.upkeep : undefined,
+      waiver: upkeepWaiver(view, team),
     };
     const aiTarget = aiDealTarget(view, team);
 

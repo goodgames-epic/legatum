@@ -13,7 +13,7 @@ import type { useUnitCard } from '../../ui/unitCardModel';
 export interface Orb {
   key: string; label: string; icon: string; onClick: () => void;
   primary?: boolean; on?: boolean; danger?: boolean; disabled?: boolean;
-  /** Under the label: the short reason a dashed orb is blocked (red), or what it pays (`sub`, quiet). */
+  /** Under the label: the short reason a dashed orb is blocked (muted), or what it pays (`sub`, quiet). */
   why?: string | null; sub?: string;
   /** The advisor's name for it, when it differs from `key` (ui/Advisor.tsx::targetElement). */
   target?: string;
@@ -30,8 +30,8 @@ export function shortBlocker(why: string): string {
   if (needs) return `Needs ${needs[1]}`;
   const spare = /^No (\w+) to spare/.exec(why);
   if (spare) return `No spare ${spare[1]}`;
-  if (/territory/i.test(why)) return 'Not in your land';
-  if (/own city/i.test(why)) return 'Not in a city';
+  if (/territory/i.test(why)) return 'Not in your territory';
+  if (/own cities/i.test(why)) return 'Not in a city';
   return 'Not now';
 }
 
@@ -78,7 +78,10 @@ export function unitOrbs(m: Card, unit: UnitView, view: PlayerView): Orb[] {
     if (unit.siege_offer && (!m.siegeBlocked || siegeQueued)) orbs.push({ key: 'siege', label: 'Siege', icon: 'ui-siege', onClick: siegeSelected, on: siegeQueued,
       sub: unit.siege_offer.price.total ? `${unit.siege_offer.price.total} Gold` : undefined });
     if (m.healOffered) orbs.push({ key: 'heal', label: 'Heal', icon: 'mark-heal', onClick: healSelected, on: m.standing === 'Heal', disabled: !!m.healBlocked && m.standing !== 'Heal', why: m.healBlocked ? 'Not here' : null });
-    if (m.canFound) orbs.push({ key: 'found', label: m.foundLabel, icon: 'mark-found', onClick: foundCitySelected, on: pending?.type === 'FoundCity', disabled: !!m.foundBlocked, why: m.foundBlocked?.replace(/\.$/, '') });
+    const found: Orb | null = m.canFound ? { key: 'found', label: m.foundLabel, icon: 'mark-found', onClick: foundCitySelected, on: pending?.type === 'FoundCity', disabled: !!m.foundBlocked, why: m.foundBlocked?.replace(/\.$/, '') } : null;
+    // A soldier that cannot found here shows it last, so it never takes the place of an order it can do now.
+    const foundLast = unit.military && !!found?.disabled;
+    if (found && !foundLast) orbs.push(found);
     if (unit.pillage && !m.locked) orbs.push({ key: 'pillage', label: 'Pillage', icon: 'ui-trend-down', onClick: pillageSelected, on: pending?.type === 'Pillage', sub: pillageGain(unit) });
     if (canAutoExplore(unit.kind) && !m.locked) orbs.push({ key: 'explore', label: m.exploring ? 'Stop exploring' : 'Explore', icon: 'unit-scout', onClick: toggleAutoExploreSelected, on: m.exploring });
     if (!m.locked && unit.ranged > 0 && inOwnCity) {
@@ -86,7 +89,8 @@ export function unitOrbs(m: Card, unit: UnitView, view: PlayerView): Orb[] {
       orbs.push({ key: 'autoFire', label: firing ? 'Stop auto-fire' : 'Auto-fire', icon: 'mark-autofire', onClick: toggleAutoFireSelected, on: firing });
     }
     if (m.joinCampaign) { const join = m.joinCampaign; orbs.push({ key: 'campaign', label: 'Join', sub: join.city, icon: 'mark-campaign', onClick: join.run }); }
-    if (!m.canFound) orbs.push({ key: 'rest', label: m.canFortify ? 'Fortify' : 'Sleep', icon: m.canFortify ? 'fortify' : 'mark-sleep', onClick: sleepSelected, on: m.standing === 'Sleep' && !m.released, target: 'fortify' });
+    // A Settler founds and never rests; a Roman melee unit can found a city and is still a soldier.
+    if (!m.canFound || unit.military) orbs.push({ key: 'rest', label: m.canFortify ? 'Fortify' : 'Sleep', icon: m.canFortify ? 'fortify' : 'mark-sleep', onClick: sleepSelected, on: m.standing === 'Sleep' && !m.released, target: 'fortify' });
     orbs.push({ key: 'skip', label: 'Skip turn', icon: 'mark-skip', onClick: skipSelected, on: pending?.type === 'SkipUnit' });
     if (m.veteran) {
       const retiring = m.retiring, blocker = m.veteran.blocker;
@@ -96,6 +100,7 @@ export function unitOrbs(m: Card, unit: UnitView, view: PlayerView): Orb[] {
     // An upgrade or Siege that cannot be bought now is dashed with its reason, last: it is not an order yet.
     if (upgrade?.blocker && !upgradeQueued) orbs.push({ key: 'upgrade', label: 'Upgrade', icon: 'ui-trend-up', onClick: upgradeSelected, disabled: true, why: shortBlocker(upgrade.blocker) });
     if (unit.siege_offer && m.siegeBlocked && !siegeQueued) orbs.push({ key: 'siege', label: 'Siege', icon: 'ui-siege', onClick: siegeSelected, disabled: true, why: shortBlocker(m.siegeBlocked) });
+    if (found && foundLast) orbs.push(found);
     for (const o of orbs) if (o.key === m.lead && !o.disabled) o.primary = true;
     const first = orbs.findIndex((o) => o.key === (m.lead ?? m.peekSlot));
     if (first > 0) orbs.unshift(...orbs.splice(first, 1));
@@ -103,6 +108,8 @@ export function unitOrbs(m: Card, unit: UnitView, view: PlayerView): Orb[] {
   const disbanding = pending?.type === 'DisbandUnit';
   if ((bankruptcyTarget(m, unit, view) || disbanding) && !m.locked) orbs.unshift({ key: 'disband', label: 'Disband', icon: 'ui-cross', onClick: () => disbandSelected(false), on: disbanding, danger: true });
   if (pending) orbs.push({ key: 'cancel', label: 'Cancel order', icon: 'ui-cross', onClick: cancelSelected });
+  // Once an online connection is over, the banner's Rejoin or Reclaim is the one filled button.
+  if (m.quiet) for (const o of orbs) o.primary = false;
   return orbs;
 }
 

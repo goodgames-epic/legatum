@@ -9,6 +9,18 @@ export async function skipEndFilm(page: Page) {
   await expect(dialog).not.toHaveAttribute('data-stage', 'film');
 }
 
+/**
+ * A new game opens with its film, then the people's introduction; ends on the introduction. A film that can't load gives
+ * way by itself, perhaps between seeing it and pressing Skip, so the press never waits for a film that has gone.
+ */
+export async function skipOpeningFilm(page: Page) {
+  const film = page.getByTestId('opening-cinematic'), intro = page.getByTestId('people-intro');
+  await expect(async () => {
+    if (await film.isVisible()) await film.getByRole('button', { name: /^Skip/ }).click({ timeout: 2_000 });
+    await expect(intro).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+}
+
 /** An era with a film (e2e/era-takeover.spec.ts) opens with it; Skip ends it and leaves the takeover's card. */
 export async function skipEraFilm(page: Page) {
   // The film renders with the takeover, so wait for the takeover before asking whether there is one.
@@ -24,7 +36,10 @@ export async function skipEraFilm(page: Page) {
 /** Escape closes the current turn's interstitial queue, as it does for a player. */
 export async function dismissInterstitials(page: Page) {
   const screen = page.getByTestId('alarm-screen');
+  // An alarm waits for your fights to play, then ignores keys for a moment so the Esc that skipped them can't close it.
+  await expect(page.getByTestId('fight-strip')).toHaveCount(0, { timeout: 15_000 });
   if (await screen.isVisible()) {
+    await expect(screen).toHaveAttribute('data-armed', '');
     await page.keyboard.press('Escape');
     await expect(screen).toHaveCount(0);
   }

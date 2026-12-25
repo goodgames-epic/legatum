@@ -17,6 +17,7 @@ import { FACTION_INFO } from '../data';
 import { playerColor } from '../theme';
 import { ALLIANCE_SHARES, allianceTerms } from '../treaties';
 import { empireTitle } from '../empires';
+import { withThe } from '../resources';
 import { offerDecisionLabel } from '../turnFlow';
 
 let container: HTMLDivElement, root: Root;
@@ -87,12 +88,12 @@ it('counts only incoming offers, prioritizes responding, and makes Accept primar
   act(() => root.render(<><VpTrack /><SeatBar /><DiplomacyPanel /></>));
   act(() => container.querySelector<HTMLButtonElement>('[data-testid="leader-ribbon-toggle"]')?.click());
   expect(button('Diplomacy').textContent).toBe('Diplomacy (1)');
-  expect(button('Respond to offer')).toBeTruthy();
+  expect(button('Answer offer')).toBeTruthy();
   expect(button('Accept Alliance').classList.contains('primary')).toBe(true);
   expect(button('Decline').classList.contains('primary')).toBe(false);
   act(() => button('Accept Alliance').click());
   expect(useGame.getState().orders[0]).toContainEqual({ type: 'RespondToProposal', proposal: 1, accept: true });
-  expect(button('Respond to offer')).toBeUndefined();
+  expect(button('Answer offer')).toBeUndefined();
   // The badge counts offers still awaiting a response, like the primary action.
   expect(button('Diplomacy').textContent).toBe('Diplomacy');
   // G17: answering the last offer closes the inbox; a notice confirms it, with Undo.
@@ -118,11 +119,11 @@ it('Decline closes the inbox with a notice; Undo from the notice restores the of
   act(() => button('Decline').click());
   expect(useGame.getState().diplomacyOpen).toBe(false);
   expect(useGame.getState().notice?.text).toMatch(/^Alliance from .+ declined$/);
-  expect(button('Respond to offer')).toBeUndefined();
+  expect(button('Answer offer')).toBeUndefined();
   act(() => undoNotice());
   expect(useGame.getState().orders[0]).toEqual([]);
   expect(useGame.getState()).toMatchObject({ notice: null, diplomacyOpen: true, diplomacyTeam: 1 });
-  expect(button('Respond to offer')).toBeTruthy();
+  expect(button('Answer offer')).toBeTruthy();
   // Any other order edit ends the chance to undo from the notice (the card and dock still can).
   act(() => button('Decline').click());
   act(() => useGame.getState().editOrders((o) => [...o, { type: 'SkipUnit', unit: 999 }]));
@@ -176,7 +177,7 @@ it('opens the inbox from a received-offer report line', () => {
   const event: Event = { type: 'ProposalCreated', proposal: view.diplomacy.proposals[0] };
   useGame.setState({ diplomacyOpen: false, reportOpen: true, report: { turn: 1, hash: '1', events: [[event]], lines: [formatEvents([event], contextFromViews(null, view))] } });
   act(() => root.render(<TurnReport />));
-  expect(container.textContent).toContain('arrived');
+  expect(container.textContent).toContain('\u00a0· answer\u00a0by\u00a0turn\u00a0');
   act(() => button('Open Diplomacy').click());
   expect(useGame.getState()).toMatchObject({ diplomacyOpen: true, diplomacyTeam: 1, reportOpen: false });
 });
@@ -240,7 +241,7 @@ it('a rival row shows its public betrayals, and an Alliance offer it refuses say
   act(() => root.render(<DiplomacyPanel />));
   const rows = [...container.querySelectorAll('.empire-row')];
   const betrayer = rows.find((r) => r.querySelector('.empire-pick-name')!.textContent === empireTitle(view, 1))!;
-  expect(betrayer.querySelector('.betrayal-line')!.textContent!.trim()).toBe(`Broke an Alliance on turn 52: ${empireTitle(view, 2)} won't ally until turn 72`);
+  expect(betrayer.querySelector('.betrayal-line')!.textContent!.trim()).toBe(`Broke an Alliance on turn 52: ${withThe(empireTitle(view, 2))} won't ally until turn 72`);
   expect(container.querySelectorAll('.betrayal-line')).toHaveLength(1);
   expect(container.querySelector('.empire-detail .diplomacy-unavailable')!.textContent).toContain(`Alliance. ${refused}`);
   expect(container.textContent!.toLowerCase()).not.toMatch(/\btrust\b|\bnotice\b|\bpacts?\b/);
@@ -319,7 +320,7 @@ it('turns an incoming offer into one decision card: who, what it means, what it 
   expect(lines.at(-1)!.classList.contains('gain')).toBe(true);
   expect([...card.querySelectorAll('.offer-actions button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Accept Alliance', 'Decline']);
   expect(card.querySelectorAll('.offer-actions .cost-chip')).toHaveLength(0);
-  expect(card.querySelector('.offer-deadline')!.textContent).toBe('Respond by turn 3');
+  expect(card.querySelector('.offer-deadline')!.textContent).toBe('Answer by turn 3');
   // Every rule stays reachable, collapsed.
   const rules = card.querySelector<HTMLDetailsElement>('details.rules-details')!;
   expect(rules.open).toBe(false);
@@ -346,7 +347,7 @@ it('lists empires with mark, faction name, relation and VP, and collapses unusab
   // Team 1 has an outstanding proposal to us: its offers are one muted line, not disabled buttons.
   expect([...detail.querySelectorAll('button')].some((b) => b.textContent?.startsWith('Offer'))).toBe(false);
   // Its reason says whose answer the offers wait for, and by when (not core's bare "outstanding proposal").
-  expect(detail.querySelector('.diplomacy-unavailable')!.textContent).toBe(`Not now: Alliance. ${empireTitle(view, 1)}’${empireTitle(view, 1).endsWith('s') ? '' : 's'} Alliance offer waits for your answer under Empires, due turn 3.`);
+  expect(detail.querySelector('.diplomacy-unavailable')!.textContent).toBe(`Not now: Alliance. ${empireTitle(view, 1)}’${empireTitle(view, 1).endsWith('s') ? '' : 's'} Alliance offer waits for your answer under Empires, due turn\u00a03.`);
   act(() => (rows.find((r) => r !== open)!.querySelector('.empire-pick') as HTMLButtonElement).click());
   expect(useGame.getState().diplomacyTeam).not.toBe(1);
 });
@@ -403,7 +404,7 @@ it('shows an empire on the map from its known location', () => {
   expect(useGame.getState().diplomacyOpen).toBe(false);
 });
 
-it('renders standalone Trade offers without Peace or truce fallbacks in pending decisions and Rules details', () => {
+it('renders standalone Trade offers without Peace or truce fallbacks in pending decisions and How this offer works', () => {
   const view = structuredClone(useGame.getState().views![0]);
   const tradeProposal = {
     id: 77,
@@ -436,7 +437,8 @@ it('renders standalone Trade offers without Peace or truce fallbacks in pending 
   expect(card.textContent).toContain('Diplomatic relations do not change; no truce is created');
   expect(card.textContent).not.toContain('Peace guaranteed');
   const rules = card.querySelector<HTMLDetailsElement>('details.rules-details')!;
-  expect(rules.textContent).toContain('without changing diplomatic relations or creating a truce');
+  expect(rules.querySelector('summary')!.textContent).toBe('How this offer works');
+  expect(card.querySelectorAll('details')).toHaveLength(1);
   expect(rules.textContent).not.toContain('Borders close');
 });
 
@@ -518,6 +520,15 @@ it('omits Gold upkeep/breach copy for Inca sent/incoming/active Alliances, clari
   act(() => root.render(<DiplomacyPanel />));
   expect(container.textContent).toContain('Shared sight, open borders and mutual defence; you pay 1 Gold a turn for each of your own cities.');
   expect(container.textContent).not.toContain('Each of you pays');
+  // At War with an empire close to winning, the upkeep is waived, and the line says so.
+  useGame.setState({ views: [{ ...goldView, diplomacy: { ...goldView.diplomacy, upkeep_waivers: [[1, 2]] } }] });
+  act(() => root.render(<DiplomacyPanel />));
+  expect(container.textContent).toMatch(/mutual defence\. No upkeep for now: one of you is at War with .+?\./);
+  // An Alliance you agreed to (they proposed it) says so too while it waits for the others.
+  const agreed = { ...incomingAlliance, respond_by: goldView.turn + 2, needs: [2], consents: [0, 1] };
+  useGame.setState({ views: [{ ...goldView, diplomacy: { ...goldView.diplomacy, relations: [], actions: [], proposals: [agreed], upkeep_waivers: [[1, 2]] } }], diplomacyTeam: null });
+  act(() => root.render(<DiplomacyPanel />));
+  expect(container.querySelector('.sent-offer')!.textContent).toMatch(/You agreed to .+ Gold a turn \(none for now: one of you is at War with /);
 });
 
 

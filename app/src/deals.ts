@@ -3,9 +3,10 @@
 // panel and the report; nothing here works out a rule the core does not state.
 import { isNoGoldPlayer } from './data';
 import { empireMembers } from './empires';
-import { STRATEGIC_RESOURCES } from './resources';
+import { STRATEGIC_RESOURCES, withThe } from './resources';
 import { goldAfterPurchases } from './ui/productionPurchases';
-import type { ActiveGptDeal, ActiveResourceDeal, Order, PeaceProposal, PlayerId, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from './types';
+import { upperFirst, verbFor } from './plural';
+import type { ActiveGptDeal, ActiveResourceDeal, GameAction, Order, PeaceProposal, PlayerId, PlayerView, Resource, ResourceTerm, TeamId, TreatyKind } from './types';
 
 /** Core `diplomacy::MAX_DEAL_GOLD`: an offer carries at most this much Gold either way. */
 export const MAX_DEAL_GOLD = 999;
@@ -78,12 +79,16 @@ export const treatyNoun = (kind: TreatyKind | null | undefined): string =>
     : 'Peace';
 
 /**
- * Gold already promised by queued orders: gifts, offers we pay for (`gold > 0`), and accepting an
- * offer that asks us for Gold. Every Gold forecast takes it off the treasury (UI review of PR 184).
+ * Gold already promised by queued orders: gifts, a Tribute (an Age card paid in Gold), offers we pay
+ * for (`gold > 0`), and accepting an offer that asks us for Gold. Every Gold forecast takes it off the treasury (UI review of PR 184).
  */
-export function promisedGold(view: Pick<PlayerView, 'team' | 'diplomacy'> & Partial<Pick<PlayerView, 'me' | 'city_buys'>>, orders: Order[]): number {
+export function promisedGold(view: Pick<PlayerView, 'team' | 'diplomacy'> & Partial<Pick<PlayerView, 'me' | 'city_buys' | 'eras'>>, orders: Order[]): number {
   return orders.reduce((n, o) => {
     if (o.type === 'GiveGold') return n + o.amount;
+    if (isAgePayment(o)) {
+      const price = view.eras?.find((e) => e.era === o.action.era)?.objectives[0]?.price;
+      return n + (price?.price === 'Gold' ? price.amount : 0);
+    }
     // Byzantium's city purchase: its price leaves the treasury when the turn ends.
     if (o.type === 'BuyCity') return n + (view.city_buys?.find((b) => b.city === o.city && b.buyer === view.me)?.price ?? 0);
     if (o.type === 'ProposeTreaty') return n + Math.max(0, o.gold ?? 0);
@@ -94,6 +99,10 @@ export function promisedGold(view: Pick<PlayerView, 'team' | 'diplomacy'> & Part
     return n;
   }, 0);
 }
+
+/** An order to pay an Age card. */
+const isAgePayment = (o: Order): o is Extract<Order, { type: 'Action' }> & { action: Extract<GameAction, { action: 'PayAgeCard' }> } =>
+  o.type === 'Action' && o.action.action === 'PayAgeCard';
 
 /** Gold/turn already promised by queued orders (outgoing GPT offers or accepting incoming GPT demands). */
 export function promisedGpt(view: Pick<PlayerView, 'team' | 'diplomacy'>, orders: Order[]): number {
@@ -131,7 +140,7 @@ export function offerGoldForecast(view: PlayerView, gold: number, orders: Order[
   if (g === 0) return null;
   const have = freeGold(view, orders);
   if (g > 0) return {
-    tone: 'cost', text: `You pay ${n(g)} Gold when they accept. You have ${n(have)} Gold.`,
+    tone: 'cost', text: `You pay ${n(g)} Gold when they accept.`,
     ...(g > have ? { error: `You have ${n(Math.max(0, have))} Gold, so offer at most ${n(Math.max(0, have))}.` } : {}),
   };
   return { tone: 'gain', text: `They pay you ${n(-g)} Gold when they accept.` };
@@ -139,17 +148,15 @@ export function offerGoldForecast(view: PlayerView, gold: number, orders: Order[
 
 /**
  * The forecast under the Gold/turn field of an offer we are making: who pays, for 30 turns,
- * and whether it fits inside our positive net Gold/turn solvency cap.
+ * and whether it fits inside our positive net Gold/turn solvency cap. Over it, only the error says what we can spare.
  */
 export function offerGptForecast(view: PlayerView, goldPerTurn: number, orders: Order[]): DealForecast | null {
   const gpt = clampDealGpt(goldPerTurn);
   if (gpt === 0) return null;
   const cap = freeGpt(view, orders);
-  const spare = cap === 0
-    ? 'You have no spare Gold income to promise.'
-    : `You have ${cap} Gold a turn to spare.`;
+  const spare = `You have ${cap} Gold a turn to spare.`;
   if (gpt > 0) return {
-    tone: 'cost', text: `You pay ${gpt} Gold a turn for ${GPT_DEAL_TURNS} turns (${n(gpt * GPT_DEAL_TURNS)} total). ${spare}`,
+    tone: 'cost', text: `You pay ${gpt} Gold a turn for ${GPT_DEAL_TURNS} turns (${n(gpt * GPT_DEAL_TURNS)} total).${gpt > cap ? '' : ` ${spare}`}`,
     ...(gpt > cap
       ? {
           error: cap === 0
@@ -356,7 +363,7 @@ function formatTerms(lump: number, gpt: number, resources: { resource: string; a
 }
 
 /**
- * An incoming offer's headline with its Gold, GPT, and/or resource leases: "Sparta offers Peace and 40 Gold.",
+ * An incoming offer's headline with its Gold, GPT, and/or resource leases: "The Mongols offer Peace and 40 Gold.",
  * "Sparta asks 10 Gold a turn for 30 turns for Peace.", or "Sparta offers 1 Iron for 30 turns for 5 Gold a turn for 30 turns".
  */
 export function incomingOfferHeadline(empire: string, p: Pick<PeaceProposal, 'gold' | 'gold_per_turn' | 'resources' | 'kind'>): string {
@@ -364,16 +371,17 @@ export function incomingOfferHeadline(empire: string, p: Pick<PeaceProposal, 'go
   const res = p.resources ?? [];
   const offers = formatTerms(Math.max(0, g), Math.max(0, gpt), res.filter((r) => r.amount > 0));
   const asks = formatTerms(Math.max(0, -g), Math.max(0, -gpt), res.filter((r) => r.amount < 0).map((r) => ({ resource: r.resource, amount: -r.amount })));
+  const who = upperFirst(withThe(empire)), offer = verbFor(empire, 'offer'), ask = verbFor(empire, 'ask');
   if (p.kind === 'Trade') {
-    if (offers && asks) return `${empire} offers ${offers} for ${asks}`;
-    if (offers) return `${empire} offers ${offers}`;
-    if (asks) return `${empire} asks ${asks}`;
-    return `${empire} offers ${what}`;
+    if (offers && asks) return `${who} ${offer} ${offers} for ${asks}`;
+    if (offers) return `${who} ${offer} ${offers}`;
+    if (asks) return `${who} ${ask} ${asks}`;
+    return `${who} ${offer} ${what}`;
   }
-  if (offers && asks) return `${empire} offers ${what} and ${offers} for ${asks}`;
-  if (offers) return `${empire} offers ${what} and ${offers}`;
-  if (asks) return `${empire} asks ${asks} for ${what}`;
-  return `${empire} offers ${what}`;
+  if (offers && asks) return `${who} ${offer} ${what} and ${offers} for ${asks}`;
+  if (offers) return `${who} ${offer} ${what} and ${offers}`;
+  if (asks) return `${who} ${ask} ${asks} for ${what}`;
+  return `${who} ${offer} ${what}`;
 }
 
 /** A sent offer's Gold/GPT/resource line ("You pay 40 Gold if they accept."), or null without extra terms. */
@@ -403,8 +411,24 @@ export function canGiftTo(view: PlayerView, team: TeamId): boolean {
 }
 
 /**
+ * The queued gifts to `to`: the Gold ordered, and what arrives. Core pays this turn's purchases, an Age card
+ * and Buy a city first, then moves gifts in list order, each capped at the Gold left (`gifts::apply_gifts`).
+ */
+export function queuedGift(view: PlayerView, to: PlayerId, orders: Order[]): { promised: number; arrives: number } {
+  const promised = orders.reduce((n, o) => n + (o.type === 'GiveGold' && o.to === to ? o.amount : 0), 0);
+  const first = orders.findIndex((o) => o.type === 'GiveGold' && o.to === to);
+  const before = orders.filter((o, i) => o.type === 'BuyCity' || isAgePayment(o) || (o.type === 'GiveGold' && i < first));
+  return { promised, arrives: Math.min(promised, Math.max(0, goldAfterPurchases(view, orders) - promisedGold(view, before))) };
+}
+
+/** Why a queued gift arrives short: the Gold ordered against what is left for it. */
+export const giftShort = ({ promised, arrives }: { promised: number; arrives: number }): string => arrives === 0
+  ? 'Your other payments go first, so no Gold is left for this gift.'
+  : `Your other payments go first, so not all ${n(promised)} Gold arrives.`;
+
+/**
  * The forecast for a gift: what you keep and what the teammate has next turn (before either side's
- * income). Gold already promised in queued orders (gifts, offers you pay for) is not yours to keep.
+ * income). Gold already promised in queued orders (gifts, a Tribute, Buy a city, offers you pay for) is not yours to keep.
  */
 export function giftForecast(view: PlayerView, to: PlayerId, amount: number, orders: Order[]): { keep: number; theirs: number | null } {
   const keep = freeGold(view, orders) - amount;

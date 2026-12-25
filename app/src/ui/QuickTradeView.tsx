@@ -5,11 +5,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { freeGold, freeGpt, GPT_DEAL_TURNS, RESOURCE_DEAL_TURNS, withDealTerms } from '../deals';
 import { queueDiplomacy, sameDiplomaticAction, treatyLabel } from '../diplomacy';
 import { empireMembers, empireTitle } from '../empires';
+import { withThe } from '../resources';
 import {
   buildResourceTradeRows,
   buyableResources,
   sellableResources,
   TRADE_TREATIES,
+  upkeepNote,
   type PaymentMode,
   type ResourceTradeRow,
   type TradeRow,
@@ -85,19 +87,23 @@ export function TradeCell({ row, kind, empire, onOpenDeal }: {
     const cancel = () => useGame.getState().editOrders((current) => current.filter((o) => !sameDiplomaticAction(o, row.action!.order)));
     return <span className="trade-cell queued" data-testid="trade-cell" data-status="queued">
       <span className="trade-cell-value"><span className="trade-check" aria-hidden="true">✓</span> {price.headline}</span>
-      <button type="button" className="trade-cancel" aria-label={`Cancel the ${treatyLabel(kind)} offer to ${empire}`} onClick={cancel}>Cancel</button>
+      <button type="button" className="trade-cancel" aria-label={`Cancel the ${treatyLabel(kind)} offer to ${withThe(empire)}`} onClick={cancel}>Cancel</button>
     </span>;
   }
   // A refusal or a lapse is said in place: a button would only open a deal they turn down.
   const open = (row.canOpenDeal || row.canQuickOffer) && row.status !== 'refused' && row.status !== 'no_answer';
-  const detail = price.detail ? <span className="trade-cell-detail"><Amounts text={price.detail} /></span> : null;
+  const upkeep = upkeepNote(row);
+  const detail = <>
+    {price.detail && <span className="trade-cell-detail"><Amounts text={price.detail} /></span>}
+    {upkeep && <span className={`trade-cell-detail ${row.gold ? 'upkeep' : ''}`}><Amounts text={upkeep} /></span>}
+  </>;
   if (!open) {
     return <span className={`trade-cell ${price.tone}`} data-testid="trade-cell" data-status={row.status}>
       <span className="trade-cell-value"><Amounts text={price.headline} /></span>{detail}
     </span>;
   }
   return <button type="button" className={`trade-cell trade-cell-btn ${price.tone}`} data-testid="trade-cell" data-status={row.status}
-    aria-label={`${treatyLabel(kind)}: ${price.headline}${price.detail ? `, ${price.detail.replace(/\.$/, '')}` : ''}. Open the deal`}
+    aria-label={`${treatyLabel(kind)}: ${price.headline}${price.detail ? `, ${price.detail.replace(/\.$/, '')}` : ''}${upkeep ? `. ${upkeep}` : ''}. Open the deal`}
     onClick={() => onOpenDeal(row.team, kind, row.status === 'willing' ? row.gold : null)}>
     <span className="trade-cell-value"><Amounts text={price.headline} /></span>{detail}
   </button>;
@@ -283,7 +289,7 @@ function ResourceTradeSection({
                             <button
                               type="button"
                               className="trade-cancel"
-                              aria-label={`Cancel ${row.resource} trade offer to ${empire}`}
+                              aria-label={`Cancel ${row.resource} trade offer to ${withThe(empire)}`}
                               onClick={() => cancelQueued(row)}
                             >
                               Cancel
@@ -296,7 +302,7 @@ function ResourceTradeSection({
                                 type="button"
                                 className="btn primary trade-propose-btn"
                                 data-testid="trade-res-propose"
-                                aria-label={`${side === 'sell' ? 'Sell' : 'Buy'} 1 ${row.resource} ${side === 'sell' ? 'to' : 'from'} ${empire} for ${price.headline}`}
+                                aria-label={`${side === 'sell' ? 'Sell' : 'Buy'} 1 ${row.resource} ${side === 'sell' ? 'to' : 'from'} ${withThe(empire)} for ${price.headline}`}
                                 onClick={() => quickPropose(row)}
                               >
                                 Propose
@@ -307,7 +313,7 @@ function ResourceTradeSection({
                                 type="button"
                                 className="btn quiet trade-customize-btn"
                                 data-testid="trade-res-customize"
-                                aria-label={`Customize ${row.resource} trade with ${empire}`}
+                                aria-label={`Customize ${row.resource} trade with ${withThe(empire)}`}
                                 onClick={() => openCustom(row)}
                               >
                                 Customize

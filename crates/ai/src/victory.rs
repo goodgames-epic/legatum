@@ -147,33 +147,35 @@ impl Planner<'_> {
         if self.view().same_team(self.view().me, city.owner) {
             return 0;
         }
-        let mut value = 0;
-        for t in &self.view().tiles {
-            if t.owner != Some(city.owner) {
-                continue;
-            }
-            let Some(s) = t.landmark else {
-                continue;
-            };
-            if s.city != city.id || !legatum_core::data::is_great_work(s.building) {
-                continue;
-            }
-            if s.of == city.owner {
-                value += 50;
-            }
-            if s.of == self.ctx.me && !self.sacks_city(city) {
-                value += 100;
-            }
-        }
-        value
+        let (owner_gw, own_gw) = self.city_great_work_counts(city);
+        owner_gw * 50 + own_gw * 100
+    }
+
+    fn city_great_work_counts(&self, city: &CityView) -> (i32, i32) {
+        let keep = !self.sacks_city(city);
+        self.ctx
+            .landmarks
+            .iter()
+            .fold((0, 0), |(owner_gw, own_gw), &(owner, s)| {
+                if owner == Some(city.owner)
+                    && s.city == city.id
+                    && legatum_core::data::is_great_work(s.building)
+                {
+                    (
+                        owner_gw + i32::from(s.of == city.owner),
+                        own_gw + i32::from(s.of == self.ctx.me && keep),
+                    )
+                } else {
+                    (owner_gw, own_gw)
+                }
+            })
     }
 
     pub(crate) fn wonder_guard_city(&self, city: &legatum_core::view::CityView) -> bool {
-        self.view().tiles.iter().any(|t| {
-            t.owner == Some(self.ctx.me)
-                && t.landmark.is_some_and(|s| {
-                    s.city == city.id && legatum_core::data::is_great_work(s.building)
-                })
+        self.ctx.landmarks.iter().any(|&(owner, s)| {
+            owner == Some(self.ctx.me)
+                && s.city == city.id
+                && legatum_core::data::is_great_work(s.building)
         })
     }
 
@@ -244,24 +246,8 @@ impl Planner<'_> {
             denied += goal_vp(Faction::Byzantium);
         }
         let gw_vp = legatum_core::scoring::GREAT_WORK_VP as i32;
-        for t in &v.tiles {
-            if t.owner != Some(city.owner) {
-                continue;
-            }
-            let Some(s) = t.landmark else {
-                continue;
-            };
-            if s.city != city.id || !legatum_core::data::is_great_work(s.building) {
-                continue;
-            }
-            if s.of == city.owner {
-                denied += gw_vp;
-            }
-            if s.of == self.ctx.me && !self.sacks_city(city) {
-                own += gw_vp;
-            }
-        }
-        (own, denied)
+        let (owner_gw, own_gw) = self.city_great_work_counts(city);
+        (own + own_gw * gw_vp, denied + owner_gw * gw_vp)
     }
 
     /// A rival's next public VP can depend on this city even before it scores: Great Work
@@ -294,7 +280,6 @@ impl Planner<'_> {
 
     pub(crate) fn sacks(&self) -> bool {
         self.faction == Faction::Celts
-            && self.decisions.sack_price > 0
             && self.rule_on(legatum_core::experiments::FactionRule::CeltsNoKeep)
     }
 
@@ -668,25 +653,34 @@ impl Planner<'_> {
                 {
                     return (0, 0);
                 }
-                let mut sites: Vec<_> = self
-                    .ctx
-                    .site_score
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, score)| {
-                        let h = self.ctx.hex_at(i);
-                        (score.is_some_and(|s| s >= self.decisions.settler_min_site_score)
-                            && city.pos.distance(h) <= self.decisions.settler_max_site_distance
-                            && !self.ctx.in_danger(h)
-                            && self.ctx.reachable(city.pos, h))
-                        .then_some(h)
-                    })
-                    .collect();
-                sites.sort_by_key(|h| (city.pos.distance(*h), *h));
-                let Some(&site) = sites.first() else {
+                let mut best: Option<(i32, legatum_core::Hex)> = None;
+                if let Some(ci) = self.ctx.view.index(city.pos)
+                    && self.ctx.move_region[ci] != 0
+                {
+                    let c_region = self.ctx.move_region[ci];
+                    let w = self.ctx.view.width;
+                    let h_dim = self.ctx.view.height;
+                    let max_dist = self.decisions.settler_max_site_distance;
+                    let min_score = self.decisions.settler_min_site_score;
+                    legatum_core::settlement::for_each_within(w, h_dim, ci, max_dist, |i| {
+                        if self.ctx.danger[i] || self.ctx.move_region[i] != c_region {
+                            return;
+                        }
+                        if let Some(s) = self.ctx.site_score.get(i)
+                            && s >= min_score
+                        {
+                            let h = self.ctx.hex_at(i);
+                            let cand = (city.pos.distance(h), h);
+                            if best.is_none_or(|b| cand < b) {
+                                best = Some(cand);
+                            }
+                        }
+                    });
+                }
+                let Some((dist, _)) = best else {
                     return (0, 0);
                 };
-                delay = city.pos.distance(site) + 2;
+                delay = dist + 2;
             }
             ProductionItem::Unit { .. } => return (0, 0),
             ProductionItem::Building { building } | ProductionItem::Wonder { building, .. } => {

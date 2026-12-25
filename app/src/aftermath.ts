@@ -8,6 +8,7 @@ import type { BattleForecast, Hex, PlayerView, UnitKind, UnitView } from './type
 import { cityCanFire, exactOdds, fightClassBonus, unitAttackStrength, unitDefenseStrength, unitRangedStrength } from './combat';
 import { distance, tileIndex } from './hex';
 import { atWar, isThreat } from './diplomacy';
+import { factionIfMet } from './empires';
 import { firesIndirect, itemName, pluralUnit, unitClass } from './data';
 import {rangedClear, viewTerrain, walledGarrisonAt} from './los';
 import { unitsCanReach } from './settlement';
@@ -40,7 +41,7 @@ export interface Aftermath {
   sources: AftermathSource[];
   /** Enemy cities near the tile whose garrison is out of sight: what they hold is not counted. */
   unseen: string[];
-  /** HP it stands on after winning (kill heals included). */
+  /** HP it stands on after winning. */
   hp: number;
   /** Expected total damage, hits applied one after another (each wound weakens the next defence). */
   total: number;
@@ -55,20 +56,20 @@ const expectedHit = (attack: number, defense: number, cap: number) =>
 
 /**
  * `hpAfter` is the attacker's HP once this attack's own fight and city fire are paid
- * (`forecastModel().hpAfter`). `killHeals` restores a surviving Sparta attacker to full HP.
+ * (`forecastModel().hpAfter`).
  * `canWin` is false when no roll kills the defender even without its fortification (the p881
  * Archer's forecast said 0% and the charge still killed it, so the default is the forecast's own
  * chance and callers add the unfortified one).
  * Null when the attack cannot advance: ranged, a city target, or no chance to kill.
  */
-export function attackAftermath(view: PlayerView, unit: UnitView, target: Hex, forecast: BattleForecast, hpAfter: number, killHeals = false, canWin = forecast.win_chance > 0, firesFirstWin: number | null = null): Aftermath | null {
+export function attackAftermath(view: PlayerView, unit: UnitView, target: Hex, forecast: BattleForecast, hpAfter: number, canWin = forecast.win_chance > 0, firesFirstWin: number | null = null): Aftermath | null {
   if (forecast.ranged || !canWin || view.cities.some((c) => c.pos.q === target.q && c.pos.r === target.r)) return null;
   const defender = view.units.find((u) => u.pos.q === target.q && u.pos.r === target.r && u.military && atWar(view, u.owner));
   if (!defender) return null;
   const faction = view.players.find((p) => p.id === unit.owner)?.faction;
   const tile = view.tiles[tileIndex(target, view.width, view.height)];
   if (!tile?.terrain) return null;
-  const hp = Math.max(1, killHeals ? 100 : hpAfter);
+  const hp = Math.max(1, hpAfter);
   // The winner has acted, so it stands unfortified; it is the only unit on its side the shots are aimed at.
   const defenceAt = (current: number) => {
     const d = unitDefenseStrength(unit.kind, current, tile.terrain!, 0, faction, unit.level ?? 0);
@@ -97,7 +98,7 @@ export function attackAftermath(view: PlayerView, unit: UnitView, target: Hex, f
       ? unitRangedStrength(enemy.kind, enemy.hp, eFaction, enemy.level ?? 0).total
       : unitAttackStrength(enemy.kind, enemy.hp, eFaction, enemy.level ?? 0).total;
     const bonus = fightClassBonus(enemy.kind, unit.kind, true, shoots, eFaction).bonus;
-    const name = itemName({ kind: 'Unit', unit: enemy.kind }, eFaction);
+    const name = itemName({ kind: 'Unit', unit: enemy.kind }, factionIfMet(view, enemy.owner));
     const matchup = bonus > 0 ? `+${bonus} vs ${unitClass(unit.kind)?.toLowerCase() ?? 'this class'}` : undefined;
     hits.push({ kind: 'unit', phase: shoots ? 'ranged' : 'melee', label: name, count: 1, each: 0, strength: strength + bonus, against: enemy.kind, ...(matchup ? { bonus: matchup } : {}) });
   }
@@ -129,7 +130,7 @@ export function attackAftermath(view: PlayerView, unit: UnitView, target: Hex, f
   for (const s of sources) if (s.count > 1) s.label = pluralUnit(s.label);
 
   const unitName = itemName({ kind: 'Unit', unit: unit.kind }, faction);
-  const defenderName = itemName({ kind: 'Unit', unit: defender.kind }, view.players.find((p) => p.id === defender.owner)?.faction);
+  const defenderName = itemName({ kind: 'Unit', unit: defender.kind }, factionIfMet(view, defender.owner));
   return {
     tile: target, defenderName, unitName, sources, unseen, hp, total, risk,
     severe: risk === 'Likely lost' || (risk === 'Exposed' && total * 2 >= hp),

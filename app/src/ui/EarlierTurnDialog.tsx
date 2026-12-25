@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { calendarLabel } from '../data';
-import { earlierTurnForecast, earlierTurns, NO_EARLIER_TURN, openEarlierTurn, type AutosaveTurn } from '../earlierTurns';
+import { earlierTurnForecast, earlierTurns, leavingTurn, NO_EARLIER_TURN, openEarlierTurn, ordersGiven, type AutosaveTurn } from '../earlierTurns';
+import { useGame } from '../store';
 import './EndTurnConfirmation.css';
 import './ReplaceGameDialog.css';
 import './EarlierTurnDialog.css';
@@ -10,6 +11,8 @@ import './EarlierTurnDialog.css';
  * being left. Choosing one opens it at its start; the turns after it are discarded (store.ts rewindTo).
  */
 export function EarlierTurnDialog({ campaign, current, onClose }: { campaign: string; /** The turn being left: shown turns are earlier. */ current: number; onClose: () => void }) {
+  const leaving = useGame((s) => leavingTurn(s.views?.[s.seat], current));
+  const orders = useGame(ordersGiven);
   const dialog = useRef<HTMLDialogElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const title = useId();
@@ -43,13 +46,15 @@ export function EarlierTurnDialog({ campaign, current, onClose }: { campaign: st
     setOpening(false);
     setProblem(problem);
   };
-  return <dialog ref={dialog} className="modal end-turn-confirmation replace-game earlier-turn" data-testid="earlier-turn" aria-labelledby={title}
-    onCancel={(e) => { e.preventDefault(); if (!opening) onClose(); }}>
+  return <dialog ref={dialog} className="modal end-turn-confirmation replace-game earlier-turn" data-testid="earlier-turn" data-game-overlay="" aria-labelledby={title}
+    onCancel={(e) => { e.preventDefault(); if (!opening) onClose(); }}
+    // A second Escape closes the window without asking (Chrome): show it again while the turn opens.
+    onClose={(e) => { if (!e.currentTarget.open) { e.currentTarget.style.animation = 'none'; e.currentTarget.showModal(); if (!opening) onClose(); } }}>
     <h2 id={title}>Load an earlier turn</h2>
     {turns === null ? <p>Looking for saved turns…</p>
       : !turns.length ? <p>{NO_EARLIER_TURN}</p>
       : <>
-        <p>You are on turn {current}. The game opens at the start of the turn you choose.</p>
+        <p>{leaving}</p>
         <div className="earlier-turn-list" role="radiogroup" aria-label="Saved turns">
           {turns.map((t) => (
             <label key={t.id} className={`earlier-turn-row ${t.id === chosen ? 'chosen' : ''}`}>
@@ -60,7 +65,7 @@ export function EarlierTurnDialog({ campaign, current, onClose }: { campaign: st
           ))}
         </div>
       </>}
-    {pick && <p className="earlier-turn-forecast">{earlierTurnForecast(pick.turn, current)}</p>}
+    {pick && <p className="earlier-turn-forecast">{earlierTurnForecast(pick.turn, current, orders)}</p>}
     {problem && <p className="earlier-turn-problem" role="alert">{problem}</p>}
     <div className="end-turn-actions">
       {pick && <button className="btn primary" disabled={opening} onClick={() => void goBack()}>{opening ? 'Opening…' : `Go back to turn ${pick.turn}`}</button>}

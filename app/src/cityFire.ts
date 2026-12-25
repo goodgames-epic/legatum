@@ -2,7 +2,7 @@
 // moves (legatum-rules movement), so a unit ordered away from a walled enemy city still takes
 // that city's shot where it stands. The move preview names that shot, and the walled enemy city
 // a multi-turn route stops in range of for the night.
-import { Game } from './wasm-pkg/legatum.js';
+import { Game } from './engineGame';
 import type { CityView, Hex, PlayerView, UnitView } from './types';
 import { cityCanFire } from './combat';
 import { isThreat } from './diplomacy';
@@ -11,7 +11,7 @@ import { engineWork } from './frameTelemetry';
 import { liveEngineFor } from './settlement';
 import type { PathStep } from './path';
 import { roman } from './brand/roman';
-import { UNIT_STATS, unitClass } from './data';
+import { UNIT_STATS, itemName, unitClass } from './data';
 
 /** One walled enemy city's shot at a unit this turn (core `forecast::city_strike_target` + `forecast_city_strike`). */
 export interface CityShot { city: CityView; damage: number }
@@ -146,7 +146,8 @@ export function routeCityFireText(view: PlayerView, unit: UnitView, steps: reado
   }
   for (const { city, turns } of stops.values()) {
     const when = turns.length === 1 && turns[0] === 1 ? 'this turn' : `turn${turns.length > 1 ? 's' : ''} ${listTurns(turns.map(roman))}`;
-    lines.push(`Ends ${when} within range of ${city.name}'s Walls.`);
+    const walls = itemName({ kind: 'Building', building: 'Walls' }, view.players.find((p) => p.id === city.owner)?.faction);
+    lines.push(`Ends ${when} within range of ${city.name}'s ${walls}.`);
   }
   return lines.length ? lines.join(' ') : null;
 }

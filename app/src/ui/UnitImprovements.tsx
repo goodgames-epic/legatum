@@ -40,8 +40,10 @@ export function improvementReason(reason: string | null, resource: Resource | nu
 
 /** Why an upgrade is blocked outside the owner's territory: the rule, in the checklist's own noun. */
 export const UPGRADE_TERRITORY = 'Units upgrade only in your territory';
-/** Why an Inca Mit'a upgrade is blocked outside an own city (core `rules::units::check_upgrade`). */
-export const UPGRADE_INCA_CITY = 'Inca units must stand in an own city to upgrade.';
+/** The core's words for Siege outside the owner's territory. */
+export const SIEGE_TERRITORY = 'Siege is equipped only in your own territory';
+/** Why an Inca Mit'a upgrade is blocked outside the owner's cities (core `rules::units::check_upgrade`). */
+export const UPGRADE_INCA_CITY = 'Units upgrade only in your own cities';
 
 export function upgradeGain(unit: UnitView, faction: Faction, to: UpgradeCheck['to']): string {
   const next = unitStatsFor(faction, to), level = unit.level ?? 0;
@@ -71,13 +73,14 @@ export function UnitImprovements({ unit, view, check, primary, pending, gold, si
   const held = unit.upgrade_held_back;
   let upgradeWhy = improvementReason(check?.blocker ?? null, check?.need, view);
   let siegeWhy = improvementReason(siegeBlocker ?? null, SIEGE_USES_IRON ? 'Iron' : null, view);
+  // With more than one need unmet the upgrade shows its own checklist, so Siege keeps its own line.
+  const upgradeChecklist = !!check && check.needs.filter((n) => !n.met).length > 1;
   // The same shortage blocks both: one line for both, not two.
-  if (upgradeWhy?.startsWith('Upgrade needs ') && siegeWhy?.startsWith('Siege needs ') && upgradeWhy.slice('Upgrade'.length) === siegeWhy.slice('Siege'.length)) {
+  if (!upgradeChecklist && upgradeWhy?.startsWith('Upgrade needs ') && siegeWhy?.startsWith('Siege needs ') && upgradeWhy.slice('Upgrade'.length) === siegeWhy.slice('Siege'.length)) {
     upgradeWhy = siegeWhy = `Upgrade and Siege need ${upgradeWhy.slice('Upgrade needs '.length)}`;
   }
   // The same territory rule blocks both: one line for both.
-  if (upgradeWhy === UPGRADE_TERRITORY && siegeWhy === 'Siege is equipped only in your own territory') upgradeWhy = siegeWhy = 'Upgrade and Siege: only in your territory';
-  const upgradeChecklist = !!check && check.needs.filter((n) => !n.met).length > 1;
+  if (!upgradeChecklist && upgradeWhy === UPGRADE_TERRITORY && siegeWhy === SIEGE_TERRITORY) upgradeWhy = siegeWhy = 'Upgrade and Siege: only in your territory';
   const reasons = [...new Set([upgradeChecklist ? null : upgradeWhy, siegeWhy].filter((r): r is string => !!r))];
   const upgradeReasonId = upgradeChecklist ? `${id}-upgrade-needs` : upgradeWhy ? `${id}-${reasons.indexOf(upgradeWhy)}` : undefined;
   const siegeReasonId = siegeWhy ? `${id}-${reasons.indexOf(siegeWhy)}` : undefined;
@@ -106,7 +109,7 @@ export function UnitImprovements({ unit, view, check, primary, pending, gold, si
         {offer.price.total > 0 && <><p>Treasury: <Amounts text={`${siegeGold} Gold → ${siegeGold - offer.price.total} Gold`} />.</p>
           <BreakdownTable b={offer.price} title="Siege cost" unit="Gold" /></>}</>} />}
     {upgradeChecklist && check && <p className="act-reason improve-reason" id={upgradeReasonId}>
-      <span className="act-needs"><b>Needs</b>{check.needs.map((n) =>
+      <span className="act-needs"><b>Upgrade needs</b>{check.needs.map((n) =>
         <span key={n.label} className={n.met ? 'met' : 'unmet'}>
           {check.need && n.label.includes(check.need)
             ? <ResourceReason text={n.label} resource={check.need} />
@@ -115,12 +118,25 @@ export function UnitImprovements({ unit, view, check, primary, pending, gold, si
         </span>)}</span>
     </p>}
     {reasons.map((reason, i) => <p className="act-reason improve-reason" id={`${id}-${i}`} key={reason}>
-      {reasons.length > 1 || (upgradeChecklist && reason === siegeWhy) || (!!upgradeWhy !== !!siegeWhy && !!check && !!offer) ? !/^(Siege|Upgrade)( and Siege)? needs? /.test(reason) && <b>{reason === upgradeWhy && !upgradeChecklist ? 'Upgrade' : 'Siege'}: </b> : null}
-      {((reason === upgradeWhy && check?.need && reason.includes(check.need)) || (reason === siegeWhy && SIEGE_USES_IRON && reason.includes('Iron')))
-        ? <ResourceReason text={reason} resource={reason === upgradeWhy && check?.need ? check.need : 'Iron'} />
-        : <Amounts text={reason} />}
+      <ImproveReason text={namedReason(reason, reason !== upgradeWhy || upgradeChecklist ? 'Siege' : reason === siegeWhy ? 'Upgrade and Siege' : 'Upgrade')}
+        resource={reason === upgradeWhy && check?.need ? check.need : reason === siegeWhy && SIEGE_USES_IRON ? 'Iron' : null} />
     </p>)}
   </section>;
+}
+
+/** The reason with what it is about in it ("Upgrade needs 60 Gold"), so it still reads when its row is folded away
+ * (unitPanel.css, a promotion waiting). */
+function namedReason(reason: string, subject: 'Upgrade' | 'Siege' | 'Upgrade and Siege'): string {
+  const needs = /^(?:Siege: )?needs /i.exec(reason);
+  if (needs) return `${subject} ${subject === 'Upgrade and Siege' ? 'need' : 'needs'} ${reason.slice(needs[0].length)}`;
+  return /\b(upgrade|siege)\b/i.test(reason) ? reason : `${subject}: ${reason}`;
+}
+
+/** A named reason: its subject in bold, then the rest, with the resource it names as a link to its supply. */
+function ImproveReason({ text, resource }: { text: string; resource: Resource | null }) {
+  const subject = /^(?:Upgrade and Siege|Upgrade|Siege)\b:?/.exec(text)?.[0] ?? '';
+  const rest = text.slice(subject.length);
+  return <>{subject && <b>{subject}</b>}{resource && rest.includes(resource) ? <ResourceReason text={rest} resource={resource} /> : <Amounts text={rest} />}</>;
 }
 
 export function ImproveRow({ label, effect, icon, cost, resource, closed, primary, active, blocked, reasonId, onClick, tip, hotkey }: {
@@ -185,7 +201,7 @@ export function upgradeCheck(unit: UnitView, view: PlayerView, gold: number, res
   const spare = need ? (view.supply?.find((s) => s.resource === need)?.spare ?? 0) - reservedNeed : 0;
   const needs = [
     ...(tech ? [{ label: TECH_NAME[tech], met: hasTech }] : []),
-    { label: noGold ? 'in an own city' : 'in your territory', met: inSpot },
+    { label: noGold ? 'in your own city' : 'in your territory', met: inSpot },
     ...(!noGold && cost !== null ? [{ label: `${cost} Gold`, met: affordable }] : []),
     ...(need ? [{ label: `${need} supply: needs 1 spare, you have ${spare > 0 ? spare : 'none'}`, met: hasSupply }] : []),
   ];
@@ -195,6 +211,16 @@ export function upgradeCheck(unit: UnitView, view: PlayerView, gold: number, res
     : supplyBlocker
     ?? (noGold && unit.upgrade_cost === null ? UPGRADE_INCA_CITY : null);
   return { to, cost: noGold ? (unit.upgrade_cost ?? 0) : cost, needs, blocker, need };
+}
+
+/** Why Siege can't be equipped now: the core's reason, then the Gold and Iron that queued orders already use. */
+export function siegeBlocker(unit: UnitView, view: PlayerView, gold: number, reserved: ReadonlyMap<Resource, number>): string | null {
+  const offer = unit.siege_offer;
+  if (!offer) return null;
+  if (offer.blocker) return offer.blocker;
+  if (offer.price.total > 0 && gold < offer.price.total) return `Needs ${offer.price.total} Gold (${goldOnHand(gold, view)})`;
+  const spare = view.supply?.find((s) => s.resource === 'Iron')?.spare ?? 0;
+  return SIEGE_USES_IRON && (reserved.get('Iron') ?? 0) >= spare ? 'No Iron to spare after your queued orders.' : null;
 }
 
 /**

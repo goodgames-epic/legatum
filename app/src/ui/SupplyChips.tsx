@@ -5,7 +5,7 @@
 // an alert mark and the idle count, never colour alone. The numbers and every line come from the core's `SupplyView`.
 import { coarsePointer } from './useCoarsePointer';
 import { useRef } from 'react';
-import { RESOURCE_INFO, STRATEGIC_RESOURCES, UNSUPPLIED_STRENGTH_PERCENT, aWorks, depositHolders, empireHolds, eraResource, fixClause, heldEntries, idleCountText, idleEntries, levyClause, levyUntil, resourceUsersThisEra, resourceUsers, revealHint, supplyAtWork, supplyRuleText, usedEntries, type IdleEntry, type UsedEntry } from '../resources';
+import { RESOURCE_INFO, STRATEGIC_RESOURCES, UNSUPPLIED_STRENGTH_PERCENT, aWorks, depositHolders, empireHolds, eraResource, fixClause, heldEntries, idleCountText, idleEntries, levyClause, levyUntil, resourceUsersThisEra, resourceUsers, revealHint, suppliesAny, supplyAtWork, supplyRuleText, usedEntries, type IdleEntry, type UsedEntry } from '../resources';
 import type { Breakdown, Hex, PlayerView, Resource, SupplyView } from '../types';
 import { placeName } from '../empires';
 import { BreakdownTable, Tip } from './index';
@@ -47,8 +47,9 @@ export function holdersText(view: Pick<PlayerView, 'tiles' | 'players' | 'me' | 
   const place = nearestUnclaimed && placeName(view, nearestUnclaimed);
   const parts: string[] = [];
   if (unclaimed) {
-    const where = place ? unclaimed === 1 ? ` ${place}` : `; the nearest is ${place}` : '';
-    parts.push(unclaimed === 1 ? `One unclaimed ${name} deposit lies${where}.` : `${unclaimed} unclaimed ${name} deposits lie${where}.`);
+    parts.push(unclaimed === 1
+      ? `One ${name} deposit is unclaimed${place ? `, ${place}` : ''}.`
+      : `${unclaimed} ${name} deposits are unclaimed${place ? `, the nearest one ${place}` : ''}.`);
   }
   if (held) parts.push(unclaimed
     ? `${empireHolds(empires)} ${held === 1 ? `another ${name} deposit` : `${held} other ${name} deposits`}.`
@@ -65,7 +66,8 @@ export function supplySummary(s: SupplyView, levy: number | null = null): string
   if (!s.revealed) return revealHint(s.resource);
   const idle = s.idle?.length ?? 0;
   if (idle > 0) return `${name}: needs ${s.used.total}, supplies ${s.supplied.total}, so ${idleCountText(idle)}`;
-  if (s.supplied.total === 0) return levy !== null ? `${name}: the Levy takes all your ${name} until turn ${levy}` : `${name}: no deposit inside your borders yet`;
+  if (s.supplied.total === 0) return levy !== null ? `${name}: the Levy takes all your ${name} until turn ${levy}`
+    : suppliesAny(s) ? `${name}: all of it is leased out` : `${name}: no deposit inside your borders yet`;
   const spare = Math.max(0, s.spare);
   return `${name}: ${supplyAtWork(s)} of ${s.supplied.total} at work, ${spare} to spare`;
 }
@@ -102,7 +104,15 @@ export function spareText(s: SupplyView, era: number | undefined, faction?: stri
   const users = era === undefined ? resourceUsers(s.resource, faction) ?? 'buildings and units' : resourceUsersThisEra(s.resource, era, faction);
   const list = asChoice(users.replace(/^your /, ''));
   if (s.spare > 0) return s.spare === 1 ? `Enough for one more of these: ${list}.` : `Enough for ${s.spare} more ${list}, in any mix.`;
-  return levy !== null ? levyClause(s.resource, levy) : fixClause(s.resource, s.supplied.total > 0, faction);
+  return levy !== null ? levyClause(s.resource, levy) : fixClause(s.resource, suppliesAny(s), faction);
+}
+
+/** With no deposit supplying it: the one step that helps (a Mine adds supply only on a deposit you hold). Null when
+ * missing: the title says you have none, and who holds the deposits is the step. */
+export function noDepositText(s: SupplyView, missing: boolean): string | null {
+  if (s.supplied.parts.length > 0 || missing) return null;
+  const name = RESOURCE_INFO[s.resource].name;
+  return `No ${name} deposit inside your borders yet. Bring one inside to get ${name}.`;
 }
 
 /** One user line with a Show button that steps through its units (or goes to its city) on the map. */
@@ -132,20 +142,27 @@ export function SupplyTip({ s, idleEntries: entries, used, view, missing, era }:
   const list = entries ?? idle.map((label) => ({ label, hex: null }));
   const users = used?.users ?? s.used.parts.map(([label, count]) => ({ label, count, targets: [] }));
   const held = used?.held ?? (s.held ?? []).map((label) => ({ label, count: 1, targets: [] }));
+  const idleRule = `Idle buildings yield nothing, and idle units fight ${UNSUPPLIED_STRENGTH_PERCENT}% weaker until supply returns.`;
+  const noDeposit = s.supplied.parts.length === 0;
+  const noDepositLine = noDepositText(s, !!missing);
+  // Nothing supplies it and nothing uses it: the title and the no-deposit line say it all.
+  const none = noDeposit && !missing && users.length === 0 && held.length === 0 && idle.length === 0;
   return <div className="bd supply-tip">
     {missing
       ? <>
-        <div className="bd-title supply-missing-title"><Icon name="ui-alert" size={12} className="ui-mark" /> Missing {name}</div>
-        <div className="bd-note supply-short-note supply-missing-note">{missing.users} <span className="supply-holders">{missing.holders}</span>
+        <div className="bd-title supply-missing-title"><Icon name="ui-alert" size={12} className="ui-mark" /> Missing {name}{idle.length > 0 && `, ${idle.length} idle`}</div>
+        <div className="bd-note supply-short-note">{missing.users}</div>
+        <div className="bd-note supply-missing-note">{missing.holders}
           {missing.target && <> <button type="button" className="link supply-show-map" onClick={() => useGame.getState().jumpTo(missing.target!, true)}>Show on map</button></>}
         </div>
       </>
+      : none ? <div className="bd-title">No {name} yet</div>
       : <div className="bd-title"><Amounts text={`${supplyAtWork(s)} of ${s.supplied.total} ${name}`} /> at work{idle.length > 0 && `, ${idle.length} idle`}</div>}
-    {idle.length > 0 && <div className="bd-note supply-short-note">
-      <Icon name="ui-alert" size={12} className="ui-mark" /> Short of {name}: {idleCountText(idle.length)}. An idle building yields nothing and an idle unit fights {UNSUPPLIED_STRENGTH_PERCENT}% weaker until supply returns. The newest go idle first.
+    {idle.length > 0 && !missing && <div className="bd-note supply-short-note">
+      <Icon name="ui-alert" size={12} className="ui-mark" /> {idleRule}
     </div>}
-    {!missing && <div className="bd supply-used">
-      <div className="bd-title">Where your {name} goes</div>
+    {!none && !(missing && users.length === 0 && held.length === 0) && <div className="bd supply-used">
+      <div className="bd-title">{missing ? `What needs ${name}` : `Where your ${name} goes`}</div>
       {users.map((e, i) => <UsedRow key={`${e.label}-${i}`} e={e} />)}
       {held.map((e, i) => <UsedRow key={`held-${e.label}-${i}`} e={{ ...e, label: `Saved for the ${e.label}` }} className="supply-held" />)}
       {users.length === 0 && held.length === 0 && <div className="bd-row muted">Nothing uses your {name} yet.</div>}
@@ -157,13 +174,16 @@ export function SupplyTip({ s, idleEntries: entries, used, view, missing, era }:
         {e.hex && <button type="button" className="link supply-show-map" onClick={() => useGame.getState().jumpTo(e.hex!, true)}>Show on map</button>}
       </li>)}</ul>
     </div>}
-    {idle.length > 0 && <div className="bd-row neg supply-totals"><span>Needs {s.used.total}, supplies {s.supplied.total}</span><b>Short by {idle.length}</b></div>}
-    <div className="bd-row bd-total"><span>Spare</span><span>{Math.max(0, s.spare)}</span></div>
-    {!missing && idle.length === 0 && <div className="bd-note supply-users supply-spare-note"><Amounts text={spareText(s, era, faction, levy)} /></div>}
-    {s.supplied.parts.length > 0
+    {idle.length > 0
+      ? <div className="bd-row neg supply-totals"><span>Needs {s.used.total}, supplies {s.supplied.total}</span><b>Short by {idle.length}</b></div>
+      : !none && !missing && <div className="bd-row bd-total"><span>Spare</span><span>{Math.max(0, s.spare)}</span></div>}
+    {missing && idle.length > 0 && <div className="bd-note">{idleRule}</div>}
+    {/* With no deposit, the line below already says the fix. */}
+    {!missing && idle.length === 0 && !noDeposit && <div className="bd-note supply-users supply-spare-note"><Amounts text={spareText(s, era, faction, levy)} /></div>}
+    {!noDeposit
       ? <BreakdownTable b={depositRows(s, view, faction)} title={`${name} supplied`} unit="supplied" plain signedLabels={signedRows(s)} />
-      : <div className="bd-note">No {name} deposit inside your borders yet. <Amounts text={fixClause(s.resource, false, faction)} /></div>}
-    <div className="bd-note"><Amounts text={`${supplyRuleText(s.resource, faction)} Each building or unit that needs ${name} uses 1 while it exists.`} /> Supply is counted at the end of every turn.</div>
+      : noDepositLine && <div className="bd-note">{noDepositLine}</div>}
+    <div className="bd-note"><Amounts text={supplyRuleText(s.resource, faction)} /></div>
   </div>;
 }
 
@@ -180,18 +200,22 @@ export function SupplyIcon({ resource, size }: { resource: string; size: number 
 
 const viewerFaction = (view: Pick<PlayerView, 'players' | 'me'>): string | undefined => view.players.find((p) => p.id === view.me)?.faction;
 
+/** Why a supply is 0 although a source gives some: a Levy or a lease takes it all. Null when nothing gives any. */
+export const takenText = (view: Pick<PlayerView, 'players' | 'me'>, s: SupplyView): string | null => {
+  const levy = levyUntil(view, s);
+  return levy !== null ? levyClause(s.resource, levy) : suppliesAny(s) ? `All your ${RESOURCE_INFO[s.resource].name} is leased out.` : null;
+};
+
 /** The missing-resource alert for one resource, as the tooltip and the hover line say it. */
 function missingNote(view: PlayerView, s: SupplyView): MissingNote {
   const r = s.resource;
-  const levy = levyUntil(view, s);
-  return { users: `${(resourceUsers(r, viewerFaction(view)) ?? 'your buildings and units').replace(/^./, (c) => c.toUpperCase())} need it.`, holders: levy !== null ? levyClause(r, levy) : holdersText(view, r), target: levy !== null ? null : depositHolders(view, r).nearest };
+  const taken = takenText(view, s);
+  return { users: `${(resourceUsers(r, viewerFaction(view)) ?? 'your buildings and units').replace(/^./, (c) => c.toUpperCase())} need it.`, holders: taken ?? holdersText(view, r), target: taken !== null ? null : depositHolders(view, r).nearest };
 }
 
 /** The same in one line: "Missing Niter: your gunpowder units and Banks need it. Switzerland holds 1 Niter deposit you have seen." */
-const missingLine = (view: PlayerView, s: SupplyView): string => {
-  const levy = levyUntil(view, s);
-  return `${missingText(s.resource, viewerFaction(view))} ${levy !== null ? levyClause(s.resource, levy) : holdersText(view, s.resource)}`;
-};
+const missingLine = (view: PlayerView, s: SupplyView): string =>
+  `${missingText(s.resource, viewerFaction(view))} ${takenText(view, s) ?? holdersText(view, s.resource)}`;
 
 /** The viewer's era resource: from the research view's 0-based era, the same era the era chip shows. */
 const eraResourceOf = (view: Pick<PlayerView, 'research'>): Resource | null => eraResource(view.research.era);

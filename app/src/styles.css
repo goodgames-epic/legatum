@@ -927,6 +927,7 @@ dialog.settings-modal {
   touch-action: none;
   cursor: default;
 }
+.map-canvas[data-map-mode="3d"] { position: relative; }
 .map-canvas.is-ranged {
   cursor: crosshair;
 }
@@ -1073,7 +1074,7 @@ dialog.settings-modal {
 .supply-stat.supply-era.supply-short { box-shadow: inset 0 -3px var(--bad), inset 0 3px var(--gilt); }
 /* Desktop and tablet: totals keep their content width, and the research cell takes what is left
    and truncates last. A shrinking total drew over its neighbour ("Coal 30 (0)" over "Pop."). */
-@media (min-width: 701px) {
+@media (min-width: 700px) {
   .topbar .tb-stats > *, .topbar .supply-stat { flex: none; }
   .topbar .tb-stats > .research-slot { flex: 1 1 0; min-width: 0; overflow: hidden; }
   .topbar .research-chip { max-width: 100%; overflow: hidden; }
@@ -1096,6 +1097,9 @@ dialog.settings-modal {
   .topbar[data-compact~='erachip'] .turn-year { font-size: 19px; }
   .topbar[data-compact~='tight'] .brand { padding: 0 16px; }
   .topbar[data-compact~='brand'] .brand { display: none; }
+  /* The connection's coloured mark is enough: its tooltip says the state, and a screen reader still gets the word. */
+  .topbar[data-compact~='online'] .net-word { font-size: 0; letter-spacing: 0; }
+  .topbar[data-compact~='online'] .net .conn-dot { margin-right: 0; }
   /* The Switzerland' hoard readout is also in the race row and the Gold tooltip. */
   .topbar[data-compact~='hoard'] .gold-hoard-readout { display: none; }
   /* Keep painted art legible; narrow chips shed figures before art. */
@@ -1109,6 +1113,27 @@ dialog.settings-modal {
   .topbar[data-compact~='erachip'] .research-chip.needs { gap: 4px; padding-inline: 4px; }
   .topbar[data-compact~='erachip'] .research-chip.needs b { white-space: normal; font-size: 16px; line-height: 1.05; text-overflow: clip; }
   .topbar[data-compact~='label'] .research-label { display: none; }
+  /* The words shrink to nothing rather than go, so a screen reader still says them. */
+  .topbar[data-compact~='words'] .tb-stats > :has(> .population-counter), .topbar[data-compact~='words'] :is(.turn-sep, .turn-of) { display: none; }
+  /* The warning beside the Gold already says where the loss leads. */
+  .topbar[data-compact~='words']:has(.gold-warning) .gold-stat > .neg { display: none; }
+  .topbar[data-compact~='words'] :is(.gw-name, .turn-label) { font-size: 0; letter-spacing: 0; }
+  .topbar[data-compact~='words'] .turn-number::before { content: 'T'; content: 'T' / ''; }
+  /* With "of 40" gone, a score game's last turns redden the number itself. */
+  .topbar[data-compact~='words'] .turn-number:has(+ .turn-of.last) { color: var(--bad); }
+  .topbar[data-compact~='words'] .turn { gap: 6px; }
+  .topbar[data-compact~='words'] .menu { padding-inline: 6px; }
+  /* The prompt is already red: its "!" gives the words room. */
+  .topbar[data-compact~='words'] .research-chip.needs::after { display: none; }
+  .topbar[data-compact~='words'] .turn-meta { gap: 0; }
+  /* The narrowest desktop windows. The connection mark closes up, the warning drops its coin (it stands beside the
+     Gold total) and an Age card you can't pay yet leaves the bar (the sidebar shows it). */
+  .topbar[data-compact~='marks'] .net { padding-inline: 4px; }
+  .topbar[data-compact~='marks'] :is(.gold-warning .amt-icon, .vp-ready-chip.quiet) { display: none; }
+  /* "+1 VP available" keeps its gilt "+1": still a button, with the words in its tooltip and label. */
+  .topbar[data-compact~='point'] .vp-ready-chip em { display: none; }
+  .topbar[data-compact~='point'] .vp-ready-chip { padding-inline: 4px; }
+  .topbar[data-compact~='year'] .turn-year { display: none; }
   /* The city glyph is 15px wide; 4px gutters plus the border keep a 24px hit area. */
   .topbar[data-compact~='cities'] .tb-nav-cities { padding-inline: 4px; letter-spacing: 0; }
   .topbar[data-compact~='cities'] .tb-nav-cities .tb-label { display: none; }
@@ -1122,16 +1147,48 @@ dialog.settings-modal {
 .supply-stat.supply-short b, .supply-stat.supply-short .supply-name, .supply-stat .supply-idle { color: var(--bad); }
 .supply-stat .supply-alert, .supply-stat .supply-alert .icon { color: var(--bad); }
 .supply-stat .supply-idle { font: 700 12px/1 var(--sans); white-space: nowrap; }
-.supply-tip .supply-short-note { color: var(--bad); font-weight: 600; }
+.supply-tip .supply-short-note { color: var(--bad); font-weight: 600; text-wrap: pretty; }
 .supply-tip .supply-idle-list ul { list-style: none; margin: 2px 0 0; padding: 0; }
 .supply-tip .supply-idle-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 1px 0; }
 .supply-tip .supply-show-map { flex: none; font-size: 12px; }
 .supply-tip .supply-totals { color: var(--bad); }
+/* The sum under the users is set off, so it never reads as another user (a phone shows it above them). */
+.supply-tip .supply-used + .supply-totals { margin-top: 4px; border-top: 1px solid var(--frame); }
+.m-phone .supply-tip .supply-used + .supply-totals { margin-top: 0; border-top: 0; }
+.supply-tip .supply-missing-note { margin-bottom: 6px; }
 .supply-tip .supply-used { min-width: 0; }
-.supply-tip .supply-row-idle { font-weight: 600; }
+/* "2 of 2 Iron at work" is one title: both figures in the title's own face. */
+.supply-tip > .bd-title { gap: 0.25em; }
+.supply-tip > .bd-title .amt-n { font-family: inherit; font-weight: inherit; font-variant-numeric: inherit; }
+.supply-tip .supply-row-idle { font-weight: 600; white-space: nowrap; }
 .supply-tip .supply-user > .supply-count { min-width: 24px; text-align: right; font-weight: 600; font-variant-numeric: lining-nums tabular-nums; }
 .supply-tip .supply-user > .supply-show-cell { flex: none; width: 112px; text-align: right; }
-.supply-tip .supply-user .supply-show-map { font-size: 13px; }
+/* The underline hangs below the row's line, so a row with a link is as tall as one without. */
+.supply-tip .supply-user .supply-show-map { font-size: 13px; margin-bottom: -3px; }
+/* A long name that wraps keeps its lines close, so it reads as one entry: a user, a held build or a deposit. */
+.supply-tip .bd-row:not(.bd-total) { padding-block: 3px; line-height: 18px; }
+/* A phone slip is too narrow for a name beside its link: the link goes under the name. */
+.m-phone .supply-tip .supply-user { flex-wrap: wrap; row-gap: 0; }
+.m-phone .supply-tip .supply-user > .supply-show-cell { width: 100%; text-align: left; }
+.m-phone .supply-tip .supply-user > .supply-show-cell:empty { display: none; }
+/* The tap area is taller than the words: underline the words, not the area. */
+/* The negative margins keep that area from opening a gap around the words. */
+.m-phone .supply-tip .supply-missing-note .supply-show-map { position: relative; margin-block: -13px; border-bottom: 0; text-decoration: underline; text-underline-offset: 3px; }
+/* Positioned, so the next row doesn't take the taps on the part it overlaps. */
+.m-phone .supply-tip .supply-user .supply-show-map { position: relative; margin-block: -16px -13px; border-bottom: 0; text-decoration: underline; text-underline-offset: 3px; }
+/* A phone's slip has room for a few lines: the first title says how much is at work, so the users follow it at once. */
+.m-phone .tip-bubble .supply-tip, .m-phone .supply-tip .supply-used { margin-top: 0; }
+.m-phone .supply-tip .supply-used > .bd-title { display: none; }
+.m-phone .supply-tip .bd-title { padding-bottom: 4px; margin-bottom: 0; }
+.m-phone .supply-tip .bd-total { margin-top: 0; min-height: 22px; line-height: 22px; }
+.m-phone .supply-tip .bd-total > span:last-child { line-height: 22px; }
+/* A small phone's slip shows about four users, so the spare comes before them: it never waits behind a scroll. */
+.m-phone .supply-tip { display: flex; flex-direction: column; }
+.m-phone .supply-tip > :is(.bd-title, .supply-short-note, .supply-missing-note) { order: -3; }
+.m-phone .supply-tip > :is(.supply-totals, .bd-total) { order: -2; }
+.m-phone .supply-tip > .bd-total { border-top: 0; }
+.m-phone .supply-tip > .supply-spare-note { order: -1; }
+.m-phone .supply-tip > .supply-used { border-top: 1px solid var(--frame); }
 .supply-tip .supply-held > span:first-child { font-style: italic; color: var(--ink-2); }
 .supply-tip .supply-spare-note { margin-top: 2px; }
 .resource-reason-link { color: var(--bad); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font: inherit; }
@@ -1144,7 +1201,7 @@ dialog.settings-modal {
 }
 /* Four totals (Gold, Science, population, research) share a tablet-width bar:
    tighter cells. */
-@media (min-width: 701px) and (max-width: 1180px) {
+@media (min-width: 700px) and (max-width: 1180px) {
   .topbar .brand { padding: 0 16px; }
   .topbar .stat { padding: 0 12px; gap: 6px; }
 }
@@ -1159,6 +1216,8 @@ dialog.settings-modal {
   font: 600 12px/1.25 var(--sans);
 }
 .gold-warning b { font-weight: 700; margin-right: 4px; }
+/* A gold coin vanishes on the red; its colour is set inline (Amounts.tsx). */
+.gold-warning .amt-icon { background-color: currentColor !important; }
 .production-warning,
 .tilecard-row.production-warning {
   margin-top: 8px;
@@ -1215,7 +1274,7 @@ dialog.settings-modal {
   transition: width 0.3s ease;
 }
 .research-chip b {
-  font: var(--display-weight) 18px/1 var(--display);
+  font: var(--display-weight) 18px/1.25 var(--display);
   white-space: nowrap;
 }
 .research-chip .muted {
@@ -1227,6 +1286,7 @@ dialog.settings-modal {
 }
 .research-chip.needs::after {
   content: '!';
+  flex: none;
   display: inline-grid;
   place-items: center;
   width: 14px;
@@ -1380,6 +1440,9 @@ dialog.settings-modal {
   gap: 12px;
   padding: 8px 12px;
 }
+.map-view-row { flex-wrap: wrap; row-gap: 8px; }
+.map-view-row button:disabled { opacity: 0.45; cursor: default; }
+.map-view-row p { flex: 1 0 100%; margin: 0; font-size: 11px; color: var(--ink-2); }
 .settings-row .lbl {
   flex: none;
 }
@@ -1744,6 +1807,8 @@ dialog.settings-modal {
   overflow-anchor: none;
   scrollbar-width: none;
 }
+/* A build brought into view stops below the sticky head, never under it. */
+.city-panel :is(.production-choice, .production-choice *) { scroll-margin-top: var(--cp-head-h, 0px); }
 .city-panel::-webkit-scrollbar {
   display: none;
 }
@@ -1863,24 +1928,6 @@ dialog.settings-modal {
 .foreign-city-buttons .btn {
   flex: 1 1 auto;
 }
-.foreign-city.compact {
-  padding: 0 8px;
-  border-top: 0;
-}
-.foreign-city.compact p {
-  margin-top: 0;
-  line-height: 1.25;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.foreign-city.compact .foreign-city-buttons {
-  flex-wrap: nowrap;
-  margin-top: 4px;
-}
-.foreign-city.compact .foreign-city-buttons .btn {
-  min-width: 0;
-}
 .cp-meta > span {
   display: inline-flex;
   align-items: center;
@@ -1923,7 +1970,7 @@ dialog.settings-modal {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 4px 0;
+  padding: 2px 0;
   cursor: help;
 }
 .cp-yield + .cp-yield::before {
@@ -2300,6 +2347,17 @@ dialog.settings-modal {
   pointer-events: auto;
   overscroll-behavior: contain;
 }
+/* A phone slip is at most 280px wide (phone-native/02-spec.md, "Slip"). */
+.m-phone .tip-bubble.tip-pinned {
+  max-width: 280px;
+  min-height: 46px;
+  padding-right: 44px;
+  /* A shadow at the bottom edge while a long breakdown has more to scroll; the first layer scrolls with the text and covers it at the end. */
+  background:
+    linear-gradient(to top, var(--tip-bg) 40%, transparent) bottom / 100% 36px no-repeat local,
+    linear-gradient(to top, color-mix(in srgb, var(--ink) 28%, transparent), transparent) bottom / 100% 14px no-repeat scroll,
+    var(--tip-bg);
+}
 .tip-close {
   float: right;
   display: grid;
@@ -2312,6 +2370,14 @@ dialog.settings-modal {
   background: none;
   border: 1px solid transparent;
   cursor: pointer;
+}
+/* On a phone the × has the right margin to itself: it stays put while a long breakdown scrolls, and adds no height to a short one. */
+.m-phone .tip-pinned > .tip-close {
+  position: sticky;
+  top: -12px; /* sticky counts from inside the tip's 12px padding */
+  width: 44px;
+  height: 44px;
+  margin: -12px -44px -32px 0;
 }
 @media (hover: hover) {
   .tip-close:hover {
@@ -2450,6 +2516,7 @@ dialog.settings-modal {
   font: italic 400 14px/18px var(--display);
   color: var(--ink-2);
 }
+.tile-focus-note { margin-bottom: 8px; }
 
 /* ---------- Victory race ---------- */
 .game .vp { top: var(--race-top); width: var(--race-width); }
@@ -2565,6 +2632,7 @@ dialog.settings-modal {
   .game .seatbar .ph-sub:not(:has(.last-turn)) { display: none; }
   .game .seatbar .seat { min-height: 40px; padding: 4px 12px; column-gap: 8px; grid-template-columns: 24px minmax(0, 1fr) auto auto; }
   .game .seatbar .seat > .medallion { width: 24px !important; height: 24px !important; }
+  .game .seatbar .seat > .vh-unknown { --us: 24px !important; }
   .game .seatbar .seat .medallion > .faction-mark { width: 16px !important; height: 16px !important; }
   .game .seatbar .seat-name { font-size: 17px; }
   .game .seatbar .seat-meta { margin-top: 1px; }
@@ -2590,6 +2658,7 @@ dialog.settings-modal {
   border-bottom: 1px solid var(--rule);
 }
 .seat > .medallion,
+.seat > .vh-unknown,
 .seat > .faction-mark {
   grid-row: 1 / 3;
 }
@@ -2605,16 +2674,20 @@ dialog.settings-modal {
   text-overflow: ellipsis;
 }
 .seat-meta {
-  grid-column: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  grid-column: 2 / -1;
   grid-row: 2;
   align-self: start;
   margin-top: 4px;
   font-size: 11px;
   color: var(--ink-2);
 }
+/* Beside the name, so the line below keeps the whole width. */
 .seat-ready {
   grid-column: 3;
-  grid-row: 1 / 3;
+  grid-row: 1;
   min-height: 24px;
   padding: 4px 6px 2px;
   font: 600 12px/1 var(--sans);
@@ -2802,6 +2875,7 @@ dialog.settings-modal {
   letter-spacing: 0;
   text-transform: none;
   text-align: center;
+  text-wrap: balance; /* two even lines, so the Return key never sits alone on the second */
   overflow-wrap: anywhere;
   color: var(--primary-ink);
 }
@@ -2847,7 +2921,7 @@ dialog.settings-modal {
   color: var(--ink-2);
 }
 @media (hover: hover) {
-  .ready-anyway:hover {
+  .ready-anyway:hover:not(:disabled) {
     color: var(--ink);
   }
 }
@@ -3049,6 +3123,9 @@ dialog.settings-modal {
   /* The word and its figures never wrap apart ("Health 100 → 63 → 100" with Sparta's heal; #2113 review). */
   white-space: nowrap;
 }
+/* In the narrow card and the touch card a long Walls name ("Alpine Redoubt") goes above its figures when the two don't fit one line (#2539, #2696). */
+:is(.forecast[data-narrow], .map-touch-card) .fside-walls-hp { white-space: normal; }
+.fside-hp-figures { display: inline-block; white-space: nowrap; }
 /* The forecast's health bar is tall enough to read, and its loss is named in words beside the numbers (user, 2026-11-25). */
 .fside .hpbar { height: 8px; border-radius: 2px; overflow: hidden; }
 .fside-hp-word { font: 600 10px/1 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--label-color); margin-right: 2px; }
@@ -3076,24 +3153,24 @@ dialog.settings-modal {
 }
 /* The capital point: gilt, with the VP seal, right under the header. */
 .forecast-vp { display: flex; align-items: center; gap: 8px; padding: 3px 16px; border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--gilt) 10%, var(--panel)); font: 700 12px/1.25 var(--sans); color: color-mix(in srgb, var(--gilt) 70%, var(--ink)); }
-.forecast-vp .vh-seal.inline { position: static; flex: none; width: 22px; height: 22px; box-shadow: 0 0 0 1.5px var(--gilt); }
+.forecast-vp .vh-seal.inline { position: static; z-index: auto; flex: none; width: 22px; height: 22px; box-shadow: 0 0 0 1.5px var(--gilt); }
 .forecast-vp .vh-seal.inline b { font-size: 10px; }
 /* The shared-counter footnote is a number the player acts on: readable size and ink, not an italic aside. */
 .forecast-foot.forecast-counter { font: 500 12px/1.3 var(--sans); color: var(--ink); }
-/* A faction perk the attack can earn (Sparta's kill heal) is a payoff in ink, not grey fine print (#2113 review). */
-.forecast-foot.forecast-perk { font: 500 12px/1.3 var(--sans); color: var(--ink); }
 /* Civ 6: who takes an attack on a garrisoned city, part of the headline (not a footnote). */
 .forecast-shield {
   margin: 0 16px 8px;
   padding-left: 8px;
-  border-left: 3px solid var(--accent);
+  /* A quiet rule: these lines are information. The accent is red here and read as a warning (#2539). */
+  border-left: 3px solid var(--rule-2);
   font-weight: 600;
   font-size: 13px;
   line-height: 1.35;
   color: var(--ink);
 }
-/* A route note (following a friend) is information: plain ink on a quiet rule, never the accent bar. */
-.forecast-shield.route-note { border-left-color: var(--rule-2); font-weight: 400; color: var(--ink-2); }
+.forecast-shield.good { border-left-color: var(--good); }
+/* A route note (following a friend) is lighter still. */
+.forecast-shield.route-note { font-weight: 400; color: var(--ink-2); }
 /* A unit with a bow and a charge (the Keshig): the card is the charge; the shot is this one strip under the head, with its key. */
 .forecast-key { margin-left: 6px; padding: 1px 5px; border: 1px solid var(--frame); border-radius: 3px; background: var(--panel-3); font: 600 10px/1.2 var(--sans); letter-spacing: 0.04em; text-transform: none; color: var(--ink-2); }
 .forecast-alt { padding: 6px 16px 7px; border-bottom: 1px solid var(--rule); font-size: 13px; line-height: 1.3; color: var(--ink); }
@@ -3107,9 +3184,9 @@ dialog.settings-modal {
 .forecast-alt-note { font-size: 12px; color: var(--ink-2); }
 /* The whole fight at a city (core CityAssaultForecast): the city, the garrison under it, your unit, and whether it is captured this turn.
    Each row is a label and its HP before and after; the capture sentence is coloured and also says it in words. */
-.forecast-assault { margin: 0 16px 8px; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--paper-2, transparent); }
-.forecast-assault-title { font: 600 12px/1.25 var(--sans); color: var(--ink-2); margin-bottom: 4px; }
-/* A long name beside a long note ("Thessalonica" and "carries −32 to the garrison") does not fit one line: the health drops to the
+.forecast-assault { margin: 0 16px 8px; padding: 6px 8px; border-left: 3px solid var(--rule-2); background: var(--paper-2, transparent); }
+.forecast-assault-title { font: 600 12px/1.25 var(--sans); color: var(--ink-2); margin-bottom: 4px; text-wrap: balance; }
+/* A long name beside a long note ("Spearman garrison" and "−32 carried over") may not fit one line: the health drops to the
    next line, right-aligned, and the name is never broken mid-word (#2167). */
 .forecast-assault-row { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 8px; font-size: 13px; line-height: 1.4; }
 .forecast-assault-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
@@ -3165,11 +3242,19 @@ dialog.settings-modal {
   font-size: 12px;
   line-height: 1.25;
 }
+/* A wrapped label ("Siege against city health") is one label, not several rows: its lines sit 16 px apart, and a one-line
+   row is as tall as before (#2539). Short windows set their own heights below. */
+@media (min-height: 761px) {
+  .forecast-bd .bd-row:not(.bd-total) { padding: 4px 0; line-height: 16px; }
+}
 /* Short windows: the full card fits beside its hex inside the map (never under the window edge). */
 @media (max-height: 760px) {
   .forecast-head { gap: 2px; padding: 6px 16px 4px; }
   .forecast-sides { padding: 6px 16px; }
   .forecast-bd { padding: 5px 16px; gap: 12px; }
+  /* A long label ("Siege against city health") wraps to a second line; at the panel's 24 px a line, two of them cut off the
+     Jet Bomber's card on a walled, garrisoned city (#2539). */
+  .forecast-bd .bd-row:not(.bd-total) { gap: 4px; min-height: 21px; font-size: 12px; line-height: 16px; }
   .forecast-bd .bd-total { min-height: 24px; line-height: 24px; }
   /* The whole-fight card is the tallest: its strength tables give up a few pixels a row at short windows. */
   .forecast:has(.forecast-assault) .forecast-bd .bd-row { min-height: 19px; line-height: 19px; }
@@ -3187,8 +3272,8 @@ dialog.settings-modal {
      they would push the card past the window, so the numbers and risks keep the room. */
   .forecast .forecast-note { display: none; }
   .forecast-shield { margin-bottom: 4px; line-height: 1.2; }
-  /* The whole-fight block keeps its rows and its capture sentence; its heading shows only when it pools more than one attack, and the
-     line of expected damage (the rows say it) gives way. */
+  /* The whole-fight block keeps its rows; its heading shows only when it pools more than one attack, and the line of expected damage
+     (the rows say it) gives way. Its capture sentence goes only when it repeats the headline under a list of attacks (below). */
   .forecast-assault { margin-bottom: 4px; padding: 3px 8px; }
   .forecast-assault[data-attacks='1'] .forecast-assault-title { display: none; }
   .forecast-assault-title { margin-bottom: 2px; }
@@ -3198,11 +3283,17 @@ dialog.settings-modal {
      under the rows at the card's 12 px, its heading implied by the "Unit: damage" items. */
   .forecast-assault-shares { margin-top: 2px; font-size: 12px; line-height: 1.2; }
   .forecast-assault-shares > .forecast-assault-name { display: none; }
+  /* With long names the seven-attack card was 12 px over at 1000x600: under a list of attacks, the capture line gives way
+     when the headline says the same thing (#2539). */
+  .forecast-assault:has(.forecast-assault-shares) .forecast-assault-capture.repeats-head { display: none; }
   /* Facts about this decision stay (the "N attacks this turn" heading, the "Not needed" item: units wasting their moves); generic
      rules text gives way first (UI review of #2114). The defender's "−N health" gives way too: its "12 → 0" says it. */
   .forecast:has(.forecast-assault-shares) .fside.right .fside-delta { display: none; }
   /* Keeping those facts costs the "N attacks" heading's line: the strength totals give way, as on a hold card (they show above the bars). */
   .forecast:has(.forecast-assault-shares) .forecast-bd .bd-total { display: none; }
+  /* A pooled headline that names the city's Walls takes two lines (#2539): the city-fire warning is set as small as the lock warning. */
+  .forecast:has(.forecast-assault-shares) .forecast-city-fire { font-size: 12px; line-height: 1.2; }
+  .forecast:has(.forecast-assault-shares) .forecast-outcome { line-height: 1.2; }
   /* The aftermath and fortification lines are headline-level, so they stay; they buy their room with width and tighter margins. */
   .forecast { width: 368px; }
   .forecast-aftermath.severe, .forecast-fortify { margin-top: 4px; }
@@ -3243,6 +3334,10 @@ dialog.settings-modal {
   max-height: calc(100% - 72px);
   overflow: hidden;
 }
+/* A Walls bar puts "Alpine Redoubt 100 → 0" in the defender's column, wider than that column's share of the 320 px card: it pushed that whole
+   side against the card's edge (#2539). The card takes the wider measure, as it does for a hold. A hover card takes 300 px instead only
+   where nothing is cut off (`usePlacedCard.ts`). */
+.forecast:has(.fside-walls-bar) { width: 368px; }
 /* A hold adds a second VP line. Make room for it and keep the strength modifiers visible. */
 .forecast:has([data-testid="forecast-hold"]) { width: 368px; }
 @media (max-height: 760px) {
@@ -3387,11 +3482,16 @@ dialog.tech-modal::backdrop {
 }
 
 /* ---------- Turn report ---------- */
-.game .report { top: calc(var(--story-top) + var(--report-drop, 0px)); right: var(--story-right); width: min(360px, calc(100% - var(--story-left) - var(--story-right))); max-height: calc(100% - var(--story-top) - var(--report-drop, 0px) - 16px); }
-/* The first card holds the report. Later cards leave it a separate, scrollable space. */
+.game .report { top: calc(var(--story-top) + var(--report-drop, 0px)); right: var(--story-right); width: min(360px, calc(100% - var(--story-left) - var(--story-right))); max-height: calc(100% - var(--story-top) - var(--report-drop, 0px) - var(--report-foot, 16px)); }
+/* While your fights play one at a time, an open report starts under the fight strip and its Skip. */
+.game:has(.fight-strip) .report {
+  top: calc(var(--story-top) + var(--moment-lane-height, 0px) + 8px + var(--report-drop, 0px));
+  max-height: calc(100% - var(--story-top) - var(--moment-lane-height, 0px) - 8px - var(--report-drop, 0px) - var(--report-foot, 16px));
+}
+/* The first card holds the report. In a window over 800 px tall, later cards leave it a separate, scrollable space. */
 .game:has(.moment-card) .report {
   top: calc(var(--story-top) + var(--moment-lane-height, 0px) + 8px);
-  max-height: calc(100% - var(--story-top) - var(--moment-lane-height, 0px) - 24px);
+  max-height: calc(100% - var(--story-top) - var(--moment-lane-height, 0px) - 8px - var(--report-foot, 16px));
 }
 
 .report {
@@ -3429,23 +3529,17 @@ dialog.tech-modal::backdrop {
 }
 .report-head.compact .report-head-main { min-width: 0; }
 .report-head.compact .report-stepper { margin: 0; }
-/* The kicker ("Last turn", "2 turns ago") sits under the turn number. */
+/* How old the report is ("2 turns ago") sits under the turn number. */
 .report-head.compact .report-turn { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.report-head.compact .report-kicker { font-size: 9px; letter-spacing: 0.08em; white-space: nowrap; }
 .report-filter-toggle {
   flex: none;
   font-size: 12px;
   letter-spacing: 0.02em;
 }
 .report-filters[hidden] { display: none; }
-.report-kicker {
-  font: 600 10px/1 var(--sans);
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
-  color: var(--kicker-color);
-}
+.report-title { display: flex; align-items: baseline; gap: 8px; }
+.report-age { font: 500 12px/1 var(--sans); letter-spacing: normal; white-space: nowrap; color: var(--ink-2); }
 .report h3 {
-  margin-top: 6px;
   font: var(--display-weight) 24px/1 var(--display);
 }
 .report-filters {
@@ -4054,7 +4148,8 @@ dialog.gameover::backdrop {
 }
 /* The map holds focus for most of a keyboard game (Return is the main key), so its ring is a thin,
    faint hairline: a full-viewport 3px red frame read as an alarm (pre-launch UX review, 2026-11-21). */
-:root .map-canvas:focus-visible {
+:root .map-canvas:focus-visible,
+:root .map-wrap[data-rust-map]:focus-visible {
   outline: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   outline-offset: -2px;
 }
@@ -4148,12 +4243,12 @@ dialog.gameover::backdrop {
 .left-dock:has(.city-panel) { display: flex; flex-direction: column; }
 .left-dock > .city-panel { min-height: 0; }
 .city-panel .cp-head { padding: 6px 12px 4px; }
-.city-panel .cp-name { font-size: 28px; margin-top: 5px; }
+.city-panel .cp-name { font-size: 28px; margin-top: 2px; }
 .city-panel .cp-meta { margin-top: 6px; gap: 4px 10px; }
 .city-panel .cp-meta > .tip-trigger { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .city-panel .cp-block { padding: 8px 14px 0; }
 .city-panel .production-queue { padding-top: 2px; }
-.city-panel .production-choose-block { padding-top: 4px; }
+.city-panel .production-choose-block { padding-top: 2px; }
 .city-panel .cp-now-name { font-size: 20px; }
 .cp-now-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .cp-now-turns { flex-shrink: 0; white-space: nowrap; }
@@ -4165,13 +4260,13 @@ dialog.gameover::backdrop {
 /* The sticky head is a name and three numbers on one line at every window height (1440x900 used to wrap Health onto a second
    line and spend 110 px; astra full review 2026-10-31, section 3). */
 .city-panel .cp-head { padding-top: 4px; padding-bottom: 2px; }
-.city-panel .cp-meta { margin-top: 3px; gap: 3px 8px; font-size: 10px; flex-wrap: nowrap; white-space: nowrap; }
+.city-panel .cp-meta { margin-top: 2px; gap: 3px 8px; font-size: 10px; flex-wrap: nowrap; white-space: nowrap; }
 .city-panel .cp-meta .lbl { font-size: 9px; }
 /* A walled city adds Walls to the head: the row may take a second line rather than clip (breakable Walls). */
-.city-panel .cp-meta.cp-meta-walls { flex-wrap: wrap; }
+.city-panel .cp-meta.cp-meta-walls { flex-wrap: wrap; row-gap: 1px; }
 .city-panel .cp-meta.cp-meta-walls > .cp-break { flex-basis: 100%; height: 0; }
 /* The Walls and Health bars as label | bar | number columns, so a long faction name ("Alpine Redoubt") keeps them aligned. */
-.city-panel .cp-meta .cp-bars { display: grid; grid-template-columns: auto auto auto; justify-content: center; row-gap: 3px; }
+.city-panel .cp-meta .cp-bars { display: grid; grid-template-columns: auto auto auto; justify-content: center; row-gap: 1px; }
 .city-panel .cp-meta .cp-bars > .tip-trigger { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; column-gap: 4px; }
 .city-panel .cp-meta .cp-bars .lbl { justify-self: end; margin-right: 0; }
 .city-panel .cp-meta .cp-bars .cp-breached { grid-column: 2 / -1; }
@@ -4186,7 +4281,7 @@ dialog.gameover::backdrop {
   .city-panel .cp-meta b { font-size: 13px; }
 }
 .purchase-status button { padding: 2px 4px; }
-.city-panel .cp-sub { margin: 4px 14px 2px; padding-bottom: 3px; }
+.city-panel .cp-sub { margin: 2px 14px; padding-bottom: 3px; }
 .city-panel .prod-list { padding: 2px 10px 0; gap: 4px; }
 .cp-economy-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin: 0 14px; }
 .cp-economy { min-width: 0; }
@@ -4208,9 +4303,14 @@ dialog.gameover::backdrop {
 .production-choice .prod-name .prod-where.place-where,
 .production-choice[data-terrain-place] .prod-name .prod-where { white-space: normal; }
 .cp-sub-note { font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--ink-3, var(--muted)); }
-.cp-buyline { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 4px; margin: 3px 10px; border-block: 1px solid var(--rule); }
+.cp-buyline { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 4px; margin: 1px 10px; border-block: 1px solid var(--rule); }
 .purchase-status { margin: 3px 14px; padding: 4px 0; border-block: 1px solid var(--rule); font-size: 11px; line-height: 1.35; color: var(--ink-2); }
 .cp-buyline .purchase-status { margin: 0; border: 0; }
+/* A tall window has room for wider gaps around the money line; at 800 px and under the height goes to the build list. */
+@media (min-height: 801px) {
+  .cp-buyline { margin-block: 3px; }
+  .city-panel .cp-sub { margin-top: 4px; }
+}
 .cp-buyline .cp-automation-inline { gap: 3px; font-size: 11px; }
 .purchase-status button { border: 0; background: none; color: var(--accent); text-decoration: underline; cursor: pointer; }
 .production-choice { display: grid; grid-template-columns: minmax(0, 1fr) 92px; background: var(--field); }
@@ -4280,7 +4380,10 @@ dialog.gameover::backdrop {
 /* A wonder card is a normal build card. Its tile and what the tile gives up are short lines under the name and wrap in the narrow dock. */
 .production-choice.wonder-site .prod-name .prod-where { white-space: normal; overflow-wrap: anywhere; }
 .production-choice .production-blocker.prod-buy-why { padding: 3px 8px 1px; font-weight: 500; }
-.cp-great-works .hint { cursor: help; }
+.cp-great-works .hint { cursor: help; text-wrap: balance; }
+/* The mark says the hint has more to read (pillar 9). */
+/* Upright and a size up from the italic hint, so it reads as a mark, not as a letter of the sentence. */
+.cp-great-works .hint .hint-tip-mark { color: var(--accent); font: normal 600 16px/1 var(--sans); }
 /* A faction piece's difference from the standard item it replaces: only the changes, green when better, the cost colour when worse. */
 .prod-vs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-top: 2px; font: 600 12px/1.3 var(--sans); }
 .prod-vs-label { color: var(--ink-2); font-weight: 500; }
@@ -4307,7 +4410,7 @@ dialog.gameover::backdrop {
 .production-secondary :is(.queue-add, .queue-all).queued .icon { vertical-align: -1px; }
 .production-secondary .tip-trigger { display: block; }
 .production-refusal { grid-column: 1 / -1; padding: 3px 6px 5px; border-top: 1px solid var(--rule-2); color: var(--ink-2); font: 500 11px/1.25 var(--sans); }
-@media (min-width: 701px) and (max-height: 800px) {
+@media (min-width: 700px) and (max-height: 800px) {
   .city-panel .production-choose-block:has(> .cp-queue-hint) { row-gap: 1px; }
   .city-panel .cp-buyline { margin-block: 1px; }
   .city-panel .prod-list { gap: 3px; }
@@ -4321,7 +4424,7 @@ dialog.gameover::backdrop {
 }
 .unit-line summary { cursor: pointer; padding: 8px 10px; border: 1px solid var(--rule-2); color: var(--accent); background: var(--field); }
 .unit-line .production-choice { margin-left: 10px; }
-/* Per-item banking: a card shows its own progress; switching says what stays banked (pillar 5). */
+/* Per-item banking: a card shows its own progress; switching says what is kept (pillar 5). */
 .prod-progress { font-weight: 600; color: var(--ink); }
 .production-switch { margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--ink-2); }
 .production-choose { margin-top: 4px; padding: 4px 8px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); font-size: 12px; line-height: 1.35; color: var(--ink); }
@@ -4520,14 +4623,15 @@ dialog.gameover::backdrop {
 .cp-wonder img { flex: none; object-fit: contain; }
 .tilecard-benefits .yield-icon { margin-left: 4px; vertical-align: -2px; }
 
-.tb-nav-cities { display: inline-flex; align-items: center; gap: 6px; padding-inline: 14px; }
+.tb-nav-cities { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 14px; }
 
 .rival-win { display: grid; gap: 6px; }
 .rival-win-line { margin: 0; font: 600 13px/1.35 var(--sans); }
 .rival-win-line.muted { font-weight: 500; color: var(--muted); }
-.rival-win-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 2px; }
+.rival-win-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-top: 2px; }
 .rival-offer { display: inline-flex; flex-direction: column; gap: 2px; }
-.rival-cost { color: var(--bad); font-weight: 600; }
+.rival-cost { color: var(--bad); font-size: 12px; font-weight: 600; }
+.rival-waiver { flex-basis: 100%; color: var(--muted); font-size: 12px; font-weight: 500; }
 .alarm-block .rival-win, .hold-block .rival-win { margin-bottom: 14px; }
 .fside-walls-bar { margin-bottom: 2px; }
 .fside-walls-bar + .fside-hp + .fside-delta, .fside-walls-bar + .fside-hp { margin-bottom: 6px; }

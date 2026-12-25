@@ -99,8 +99,10 @@ fn explicit_attack_target(
     state: &GameState,
     player: PlayerId,
     kind: UnitKind,
+    from: Hex,
     to: Hex,
     declared: &BTreeSet<(TeamId, TeamId)>,
+    vision: &mut Option<crate::bitset::BitSet>,
 ) -> Option<UnitId> {
     let foreign = |owner: PlayerId| !state.same_team(player, owner);
     if !is_military(kind)
@@ -120,7 +122,11 @@ fn explicit_attack_target(
                 || declared.contains(&(state.team_of(player), state.team_of(u.owner)))
         })
         .min_by_key(|u| (!is_military(u.kind), u.id))?;
-    let seen = crate::visibility::visible_tiles(state, state.team_of(player));
+    let team = state.team_of(player);
+    if vision.is_none() && crate::visibility::quick_unit_sees(state, Some(from), team, to) {
+        return Some(target.id);
+    }
+    let seen = vision.get_or_insert_with(|| crate::visibility::visible_tiles(state, team));
     state
         .map
         .index(to)
@@ -406,7 +412,7 @@ pub fn check_upgrade(
         state.player(player).faction,
     ) {
         if !state.cities_of(player).any(|c| c.pos == u.pos) {
-            return Err("Inca units must stand in an own city to upgrade.".into());
+            return Err("Units upgrade only in your own cities.".into());
         }
     } else if state.map.get(u.pos).and_then(|t| t.owner) != Some(player) {
         return Err("units upgrade only in own territory".into());
@@ -913,14 +919,109 @@ fn check_automation(
     Ok(())
 }
 
-fn check_move(state: &GameState, owner: PlayerId, from: Hex, to: Hex) -> Result<(), String> {
+/// Fast-path verification of a `MoveUnitPath` directly against `GameState` without building
+/// an `order_check_view`. Returns `true` only when every tile along `path` is guaranteed to pass
+/// `check_known_path(order_check_view(state, player), ...)`; returns `false` on any edge case
+/// (unexplored tile, closed border, hostile unit/city, or invalid path) so the caller falls back
+/// to the full view check and preserves exact error strings and fog-of-war rules.
+fn check_known_path_fast(
+    state: &GameState,
+    player: PlayerId,
+    kind: UnitKind,
+    from: Hex,
+    to: Hex,
+    path: &[Hex],
+) -> bool {
+    let n = state.map.len();
+    if path.is_empty() || path.len() > n || path.last() != Some(&to) {
+        return false;
+    }
+    let p = state.player(player);
+    let can_embark = state.can_embark_coast(player);
+    let check_enemies = p.faction != Faction::Mongols;
+    let mut prev = from;
+    for (step_idx, &h) in path.iter().enumerate() {
+        if prev.distance(h) != 1 || h == from || path[..step_idx].contains(&h) {
+            return false;
+        }
+        let Some(hi) = state.map.index(h) else {
+            return false;
+        };
+        if !p.explored.get(hi) {
+            return false;
+        }
+        let tile = &state.map.tiles[hi];
+        let passable =
+            tile.terrain.move_cost().is_some() || (can_embark && tile.terrain == Terrain::Coast);
+        if !passable {
+            return false;
+        }
+        if !state.passage_allowed(player, kind, tile.owner) {
+            return false;
+        }
+        if check_enemies && h != to {
+            if state
+                .units
+                .values()
+                .any(|u| u.pos == h && state.at_war(player, u.owner))
+            {
+                return false;
+            }
+            if state
+                .cities
+                .values()
+                .any(|c| c.pos == h && state.at_war(player, c.owner))
+            {
+                return false;
+            }
+            if p.tile_memory
+                .get(hi)
+                .and_then(Option::as_ref)
+                .and_then(|m| m.city.as_ref())
+                .is_some_and(|c| state.at_war(player, c.owner))
+            {
+                return false;
+            }
+        }
+        prev = h;
+    }
+    true
+}
+
+fn check_move(
+    state: &GameState,
+    owner: PlayerId,
+    from: Hex,
+    to: Hex,
+    terrain_regions: &mut Option<path::TerrainRegions>,
+) -> Result<(), String> {
     if !state.map.contains(to) {
         return Err("destination is off the map".into());
     }
     if state.tile_move_cost_for(owner, to).is_none() {
         return Err("destination is impassable".into());
     }
-    if path::find_path(&state.map, from, to, |h| state.tile_move_cost_for(owner, h)).is_none() {
+    if from == to || (from.distance(to) == 1 && state.map.contains(from)) {
+        return Ok(());
+    }
+    let can_embark = state.can_embark_coast(owner);
+    if state.map.len() <= 256 {
+        let reachable = path::find_path_by_index(&state.map, from, to, |_, bi| {
+            let t = state.map.tiles[bi].terrain;
+            if can_embark && t == Terrain::Coast {
+                Some(1)
+            } else {
+                t.move_cost()
+            }
+        })
+        .is_some();
+        if !reachable {
+            return Err("destination cannot be reached".into());
+        }
+        return Ok(());
+    }
+    let regions = terrain_regions.get_or_insert_with(|| path::TerrainRegions::new(&state.map));
+    if !regions.connected(&state.map, from, to, can_embark) {
         return Err("destination cannot be reached".into());
     }
     Ok(())
@@ -1121,9 +1222,12 @@ pub fn apply_unit_orders(
             }
         }
     }
+    let mut terrain_regions: Option<path::TerrainRegions> = None;
     for (&player, os) in orders {
         let mut acted = BTreeSet::new();
         let mut view = None;
+        let mut checked_path = false;
+        let mut vision = None;
         for order in os.iter() {
             let Some(id) = order_unit(order) else {
                 if let Some(plane) = super::air::mission_plane(order)
@@ -1150,7 +1254,11 @@ pub fn apply_unit_orders(
                 continue;
             }
             let Some(u) = unit else {
+                if checked_path && view.is_none() {
+                    view = Some(crate::view::order_check_view(state, player));
+                }
                 disband(state, player, id, events);
+                vision = None;
                 continue;
             };
             if let Some(reason) = occupation_refusal(state, u, order) {
@@ -1193,16 +1301,33 @@ pub fn apply_unit_orders(
                     stop_on_block,
                     ..
                 } => {
-                    match check_known_path(
-                        view.get_or_insert_with(|| crate::view::order_check_view(state, player)),
-                        kind,
-                        pos,
-                        *to,
-                        path,
-                    ) {
+                    checked_path = true;
+                    let check = if view.is_none()
+                        && check_known_path_fast(state, player, kind, pos, *to, path)
+                    {
+                        Ok(())
+                    } else {
+                        check_known_path(
+                            view.get_or_insert_with(|| {
+                                crate::view::order_check_view(state, player)
+                            }),
+                            kind,
+                            pos,
+                            *to,
+                            path,
+                        )
+                    };
+                    match check {
                         Ok(()) => {
-                            let target =
-                                explicit_attack_target(state, player, kind, *to, &declared);
+                            let target = explicit_attack_target(
+                                state,
+                                player,
+                                kind,
+                                pos,
+                                *to,
+                                &declared,
+                                &mut vision,
+                            );
                             plan.note_attack(state, id, *to, target, &declared);
                             let u = state.units.get_mut(&id).expect("unit");
                             if u.goto != Some(*to) {
@@ -1246,25 +1371,35 @@ pub fn apply_unit_orders(
                         });
                     }
                 }
-                Order::MoveUnit { to, .. } => match check_move(state, player, pos, *to) {
-                    Ok(()) => {
-                        let target = explicit_attack_target(state, player, kind, *to, &declared);
-                        plan.note_attack(state, id, *to, target, &declared);
-                        let u = state.units.get_mut(&id).expect("unit");
-                        u.attack_target = target;
-                        // Re-confirming the same destination keeps counting blocked turns.
-                        if u.goto != (*to != pos).then_some(*to) {
-                            u.blocked_turns = 0;
+                Order::MoveUnit { to, .. } => {
+                    match check_move(state, player, pos, *to, &mut terrain_regions) {
+                        Ok(()) => {
+                            let target = explicit_attack_target(
+                                state,
+                                player,
+                                kind,
+                                pos,
+                                *to,
+                                &declared,
+                                &mut vision,
+                            );
+                            plan.note_attack(state, id, *to, target, &declared);
+                            let u = state.units.get_mut(&id).expect("unit");
+                            u.attack_target = target;
+                            // Re-confirming the same destination keeps counting blocked turns.
+                            if u.goto != (*to != pos).then_some(*to) {
+                                u.blocked_turns = 0;
+                            }
+                            u.goto = (*to != pos).then_some(*to);
+                            u.path.clear();
+                            u.path_stop_on_block = false;
+                            u.needs_orders = false;
                         }
-                        u.goto = (*to != pos).then_some(*to);
-                        u.path.clear();
-                        u.path_stop_on_block = false;
-                        u.needs_orders = false;
+                        // The true obstruction may still be hidden. Do not reveal its terrain
+                        // or connectivity in a client-facing resolution event either.
+                        Err(_) => events.push(fail(format!("Move of unit {} failed", id.0))),
                     }
-                    // The true obstruction may still be hidden. Do not reveal its terrain
-                    // or connectivity in a client-facing resolution event either.
-                    Err(_) => events.push(fail(format!("Move of unit {} failed", id.0))),
-                },
+                }
                 Order::SleepUnit { .. } | Order::SkipUnit { .. } => {
                     let heal = matches!(
                         order,
@@ -1303,7 +1438,13 @@ pub fn apply_unit_orders(
                         events.push(fail(format!("Unit {} cannot found a city", id.0)));
                     }
                 }
-                Order::DisbandUnit { .. } => disband(state, player, id, events),
+                Order::DisbandUnit { .. } => {
+                    if checked_path && view.is_none() {
+                        view = Some(crate::view::order_check_view(state, player));
+                    }
+                    disband(state, player, id, events);
+                    vision = None;
+                }
                 Order::RangedAttack { target, .. } => {
                     let u = state.units.get_mut(&id).expect("unit");
                     u.goto = None;
@@ -1347,6 +1488,10 @@ pub fn apply_unit_orders(
                     plan.pillage.push((player, id));
                 }
                 Order::UpgradeUnit { .. } => {
+                    if checked_path && view.is_none() {
+                        view = Some(crate::view::order_check_view(state, player));
+                    }
+                    vision = None;
                     let gold = state.player(player).gold;
                     match check_upgrade(state, player, id, gold) {
                         Ok((to, cost)) => {
@@ -1678,30 +1823,58 @@ fn is_sleeping(u: &crate::state::Unit) -> bool {
 /// loaded units accept the contacts already in that radius.
 pub type SleepThreats = BTreeMap<UnitId, BTreeSet<UnitId>>;
 
+pub(crate) fn has_sleeping_units(state: &GameState) -> bool {
+    state.units.values().any(is_sleeping)
+}
+
 pub fn sleeping_threats(state: &GameState) -> SleepThreats {
-    let teams: BTreeSet<_> = state
+    sleeping_threats_with_sight(state, None)
+}
+
+pub(crate) fn sleeping_threats_with_sight(
+    state: &GameState,
+    precomputed_sight: Option<&BTreeMap<TeamId, crate::bitset::BitSet>>,
+) -> SleepThreats {
+    let mut sleepers_by_team: BTreeMap<TeamId, Vec<&crate::state::Unit>> = BTreeMap::new();
+    for u in state.units.values() {
+        if is_sleeping(u) && super::occupation::lock(state, u).is_none() {
+            sleepers_by_team
+                .entry(state.team_of(u.owner))
+                .or_default()
+                .push(u);
+        }
+    }
+    if sleepers_by_team.is_empty() {
+        return SleepThreats::new();
+    }
+    let missing_teams: Vec<TeamId> = sleepers_by_team
+        .keys()
+        .copied()
+        .filter(|t| precomputed_sight.is_none_or(|m| !m.contains_key(t)))
+        .collect();
+    let computed = if missing_teams.is_empty() {
+        BTreeMap::new()
+    } else {
+        crate::visibility::visible_tiles_by_team(state, &missing_teams)
+    };
+    let military_units: Vec<(&crate::state::Unit, Option<usize>)> = state
         .units
         .values()
-        .filter(|u| is_sleeping(u))
-        .map(|u| state.team_of(u.owner))
+        .filter(|u| is_military(u.kind))
+        .map(|u| (u, state.map.index(u.pos)))
         .collect();
     let mut contacts = SleepThreats::new();
-    for team in teams {
-        let seen = crate::visibility::visible_tiles(state, team);
-        let threats: Vec<_> = state
-            .units
-            .values()
-            .filter(|u| {
-                state.team_of(u.owner) != team
-                    && is_military(u.kind)
-                    && state.map.index(u.pos).is_some_and(|i| seen.get(i))
-            })
+    for (team, sleepers) in sleepers_by_team {
+        let seen = precomputed_sight
+            .and_then(|m| m.get(&team))
+            .or_else(|| computed.get(&team))
+            .expect("team sight computed");
+        let threats: Vec<&crate::state::Unit> = military_units
+            .iter()
+            .filter(|&&(u, idx)| state.team_of(u.owner) != team && idx.is_some_and(|i| seen.get(i)))
+            .map(|&(u, _)| u)
             .collect();
-        for u in state.units.values().filter(|u| {
-            is_sleeping(u)
-                && state.team_of(u.owner) == team
-                && super::occupation::lock(state, u).is_none()
-        }) {
+        for u in sleepers {
             let range = state.unit_moves_of(u);
             // Only armies of a team at War are threats; Peace and allied neighbours never wake,
             // and barbarians never wake a Celtic sleeper (they never attack the Celts).
@@ -1723,7 +1896,16 @@ pub fn wake_threatened_sleepers(
     previous: &mut SleepThreats,
     events: &mut Vec<Event>,
 ) {
-    let current = sleeping_threats(state);
+    wake_threatened_sleepers_with_sight(state, previous, None, events);
+}
+
+pub(crate) fn wake_threatened_sleepers_with_sight(
+    state: &mut GameState,
+    previous: &mut SleepThreats,
+    precomputed_sight: Option<&BTreeMap<TeamId, crate::bitset::BitSet>>,
+    events: &mut Vec<Event>,
+) {
+    let current = sleeping_threats_with_sight(state, precomputed_sight);
     let waking: Vec<_> = current
         .iter()
         .filter(|(id, contacts)| {

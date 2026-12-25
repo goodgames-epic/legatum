@@ -25,7 +25,7 @@ This is the single source of truth for Legatum haptics. The iPhone app plays the
 | `commit` (haptic only) | Tap the title screen's primary action (Single Player, Continue, Resume) | `impactFeedback('medium')` | `touchHaptic`: no sound on menu taps |
 | `select` (haptic only) | Phone-native pages (every phone): a page's Back, a Settings switch row, swiping or tapping the strip to the next people on the faction pager, a medallion, a seat row, a segmented choice, More options | `selectionFeedback()` | `touchHaptic` (`mobile/kit/Page.tsx`, `mobile/pregame/`) |
 | `commit` (haptic only) | Phone-native pages: Start game, Watch AI vs AI, Play as or Choose on the pager, Join, Host a game, Take seat, Ready | `impactFeedback('medium')` | `touchHaptic` |
-| `select` | Phone shell: the first tap of a two-tap action arms it (End turn anyway, Ready with a player away, a host's Open seat or Remove, a synced game's ×, Delete account), choosing a turn on Load an earlier turn, Not now on the goal plate | `selectionFeedback()` | A second tap within about 350 ms of arming is a double tap: ignored, with no haptic (`mobile/kit/useTwoTap.ts`). The armed row says what the second tap does, in its second line or on its button (`mobile/sheets/ThisTurnSheet.tsx`, `TurnExtras.tsx`, `pages/AccountPage.tsx`, `pages/EarlierTurnPage.tsx`) |
+| `select` | The first tap of a two-tap action arms it. In the phone shell: End turn anyway, Ready with a player away, a host's Open seat or Remove, a synced game's ×, Delete account; also choosing a turn on Load an earlier turn and Not now on the goal plate. In the desktop Account window: a synced game's × (its second click adds no `commit`) | `selectionFeedback()` | A second tap within about 350 ms of arming is a double tap: ignored, with no haptic (`mobile/kit/useTwoTap.ts`). The armed row says what the second tap does, in its second line or on its button (`mobile/sheets/ThisTurnSheet.tsx`, `TurnExtras.tsx`, `pages/AccountPage.tsx`, `pages/EarlierTurnPage.tsx`, `ui/AccountDialog.tsx`) |
 | `commit` | Phone shell: the second tap of a two-tap action, Go back to turn N, Save and report or End the turn with my orders cleared on the turn-failure plate | `impactFeedback('medium')` | Ordering the faction goal from its plate is the goal action's `commit` above |
 
 ## Turn resolution (fire when the turn result is applied, in narrative order, spaced about 120 ms apart, at most 4 per turn — the most important win)
@@ -46,6 +46,8 @@ This is the single source of truth for Legatum haptics. The iPhone app plays the
 | `vpGained` | A treaty took effect for the viewer's team (an accepted Peace, Alliance or Open Borders offer, with any deal Gold); its moment card's tier sting voices it (`sting.notable`; `sting.major` for an Alliance) | `impactFeedback('medium')` |
 | `vpLost` | The viewer lost a title | `notificationFeedback('warning')` |
 | `warning` | Bankruptcy disband forecast, a city starving, or an enemy adjacent to a city (first time only); Live game feedback stopped (at once for a blocked or missing mic; after 10 s of the speech service being offline, then every 5 min while it stays down) | `notificationFeedback('warning')` |
+| `greatWork` | The viewer's team reaches its victory target (`VictoryHoldStarted`) | `notificationFeedback('success')` + `impactFeedback('heavy')` |
+| `warDeclared` | Another team, an ally included, reaches its victory target (`VictoryHoldStarted`) | `notificationFeedback('error')` then `impactFeedback('heavy')` |
 | `eliminated` | The viewer is eliminated | `notificationFeedback('error')` then `impactFeedback('heavy')` |
 | `victory` | The viewer's team wins | `notificationFeedback('success')`, then after 180 ms `impactFeedback('heavy')`, then after 180 ms `impactFeedback('rigid')` |
 | `defeat` | Another team wins | `impactFeedback('heavy')` |
@@ -94,6 +96,19 @@ These are heard, not felt, and are not `feel.*` events: the map schedules them i
 
 At most 10 battle sounds a turn, chosen by consequence in the order collapse, death, soldier falls, explosion, clash, gunshot, cannon, musket, shell fire, aircraft, jet, drone, stone hit, arrow hit, bow, throw, hooves. The same sound inside 160 ms is one sound. Battle sound follows the map-animation setting.
 
-Music follows the listener's era as well as its people: tracks marked `eras` in the manifest play only then (the 0 A.D. music in eras 1 to 3, the FreeCol and Unknown Horizons music in eras 4 and 5, the Battle for Wesnoth music in eras 6 and 7, the Warzone 2100 music in eras 8 and 9), except a people's opening track, which stays in rotation all game. A new era never cuts the track that is playing.
+Music follows the listener's era as well as its people: tracks marked `eras` in the manifest play only then (the 0 A.D. music in eras 1 to 3, the FreeCol and Unknown Horizons music in eras 4 and 5, the Musopen and Peabody orchestral recordings in eras 6 and 7, the Warzone 2100 music in eras 8 and 9), except a people's opening track, which stays in rotation all game. A new era never cuts the track that is playing.
 
 The land and sea loop is one hook, `map/useLandSound.ts`. Battle sound is scheduled by the map against its battle animation clock (`playBattleSounds(battleSoundCues(plan), elapsed)`).
+
+## The native iPhone screens
+
+They play the web's events from the same files, at the same levels and battle-sound limits, except as listed below. `crates/native/src/sound.rs` decides and `Feel.swift` and `NativeSound.swift` only play: `turn_sounds` (the turn's beats and their stings), `heard` (battle sounds on the map's own fight clock, sent again after a skip), `order_feel` (what a request did to the plan) and `LandSound`. A rule changed in `app/src/feel/turnFeedback.ts`, `battleSound.ts`, `app/src/celebrate/feedback.ts` or `app/src/map/useLandSound.ts` changes there too. What differs:
+
+- A beat that a game moment tells keeps its sound and leaves the buzz to the moment, which gives it as it comes on screen.
+- The land and sea loop yields to the player's own music or podcast, as the game's music does. Effects and battle sounds do not.
+- A battle sound with one take varies in tempo, not pitch (`AVAudioPlayer.rate` keeps the pitch).
+- Buttons on the title, New game and online pages play `select` and `commit` with their sound; the web's are haptic only.
+- `longPress` is not played yet.
+- `sheet` plays only as the deal table opens. The web phone also plays it for the campaign, offer, War and Peace talks plates.
+- Watch AI vs AI plays the fights and the land, but no turn beats (`turnResolved` and the rest).
+- There are no team pings yet. `snap`, `partnerReady`, `allReady` and `seatTaken` are not played on the web phone either.

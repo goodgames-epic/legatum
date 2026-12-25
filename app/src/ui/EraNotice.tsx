@@ -3,7 +3,9 @@ import { useGame } from '../store';
 import { playerColor } from '../theme';
 import { rivalEraNotices, rivalPointNotices, type EraNoticeLine, type PointNotice } from '../rivalNotices';
 import { heldMoment } from '../celebrate/moments';
+import { useReplayPlaying } from '../celebrate/FightStrip';
 import { useCelebration } from '../celebrate/MomentLane';
+import { useLossesShown } from '../celebrate/LossesCard';
 import { Icon } from './bits';
 import { EmpireCrest } from './vpParts';
 import { eraNumeral } from './eraResearch';
@@ -38,10 +40,10 @@ function usePointNotices(): PointNotice[] {
  * blocks play: it waits for any full-screen moment to close, shows each point for a few seconds in turn, and a click
  * or its close button moves on. The turn report keeps every line.
  */
-function PointBanner({ notice, more, next }: { notice: PointNotice; more: number; next(): void }) {
+function PointBanner({ notice, more, covered, next }: { notice: PointNotice; more: number; covered: boolean; next(): void }) {
   const { active, holding } = useCelebration();
   // Under a takeover or an alarm nobody could read it: its few seconds start once the screen is clear.
-  const paused = holding || heldMoment(active);
+  const paused = covered || holding || heldMoment(active);
   useEffect(() => {
     if (paused) return;
     const timer = setTimeout(next, POINT_NOTICE_MS);
@@ -62,20 +64,25 @@ export function EraNotice() {
   const batch = points.map((p) => p.key).join(',');
   const pointsUp = points.length > 0 && pointsDone !== batch;
   const done = useCallback(() => setPointsDone(batch), [batch]);
+  // A notice would cover an open report's title and close button, a replayed fight's strip and Skip, or the Losses
+  // card's headline and close button: it waits for all three (#2428).
+  const reportOpen = useGame((s) => s.reportOpen);
+  const losses = useLossesShown((s) => s.shown);
+  const covered = useReplayPlaying() || reportOpen || losses;
   return <>
-    {pointsUp && <PointBannerQueue key={batch} notices={points} done={done} />}
-    <EraBanner waiting={pointsUp} />
+    {pointsUp && <PointBannerQueue key={batch} notices={points} covered={covered} done={done} />}
+    <EraBanner waiting={pointsUp || covered} />
   </>;
 }
 
 /** Plays the turn's point banners and reports when the last one has gone, so the era notice can follow. */
-function PointBannerQueue({ notices, done }: { notices: PointNotice[]; done(): void }) {
+function PointBannerQueue({ notices, covered, done }: { notices: PointNotice[]; covered: boolean; done(): void }) {
   const [left, setLeft] = useState(notices);
   const next = useCallback(() => setLeft((l) => l.slice(1)), []);
   useEffect(() => { if (!left.length) done(); }, [left, done]);
   const head = left[0];
   if (!head) return null;
-  return <PointBanner key={head.key} notice={head} more={left.length - 1} next={next} />;
+  return <PointBanner key={head.key} notice={head} more={left.length - 1} covered={covered} next={next} />;
 }
 
 function EraBanner({ waiting }: { waiting: boolean }) {

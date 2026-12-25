@@ -1,5 +1,6 @@
+import { keepTurns } from '../format';
 import { warForecast } from '../map/targetTags';
-import { canQuoteDeal } from '../quickTrade';
+import { canQuoteDeal, dealPrice } from '../quickTrade';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useCelebration } from '../celebrate/MomentLane';
@@ -9,6 +10,7 @@ import { hexToPixel, pixelToHex } from '../hex';
 import { centerOnWorld, mapViewport } from '../map/camera';
 import { HEX_SIZE } from '../map/grid';
 import { useForecastAim } from '../map/forecastAim';
+import { useMapTouch } from '../map/mapTouch';
 import { tileOnScreen } from '../map/screenPos';
 import { perkName } from '../promotion';
 import { useGame } from '../store';
@@ -19,7 +21,7 @@ import { Kbd } from './index';
 import { useGuide } from './guideState';
 import { useOverlays } from '../map/overlays';
 import { discoveriesUsed } from './advisorDiscovery';
-import { pendingResearchQueue } from '../orders';
+import { researchChosen } from '../orders';
 import { advisorSuggestion, eraEntryFromReport, practiceKind, useAdvisor, type AdvisorStep, type AdvisorTarget, type PracticeKind } from './advisorModel';
 import { useCoarsePointer } from './useCoarsePointer';
 import { useFightsPlaying } from '../celebrate/FightStrip';
@@ -290,10 +292,16 @@ function reachableInstruction(
     return step.target.value ? `Tap ${perkName(step.target.value as VeteranPerk)}, then tap Choose.` : 'Tap a perk, then tap Choose.';
   }
   if (kind === 'tray-orb') return step.target?.kind === 'control' && step.target.name === 'promote' ? step.instruction.replace(/^Tap /, 'Tap Promote, then ')
-    : step.instruction.replace(/^Tap Auto-explore/, 'Tap Explore').replace(/^Tap Upgrade to [^,.]+/, 'Tap Upgrade').replace(/^Tap Siege under Improve/, 'Tap Siege')
+    : step.instruction.replace(/^Tap Auto-explore/, 'Tap Explore').replace(/^Tap Upgrade to [^,.]+/, 'Tap Upgrade')
       .replace(/^Tap Recon…/, 'Tap Recon').replace(/tap Skip this turn/, 'tap Skip turn');
   // The phone shell's Victory race page: a rival's row opens its page (no Diplomacy button), the coalition is its dock.
   if (kind === 'race-pill' || kind === 'race-page' || kind === 'empire-page') {
+    // A treaty tip's first step names its goal (the phone hides the card's title); past the race pill it is the empire's row.
+    const goal = /^(Peace|Alliance|Gold) (?:with|for) (.+): tap the Victory race\.$/.exec(step.instruction);
+    if (goal && kind !== 'race-pill') {
+      const [, what, name] = goal;
+      return kind === 'empire-page' ? `Tap back, then tap ${name}.` : `Tap ${name} to ${what === 'Peace' ? 'make Peace' : what === 'Alliance' ? 'ally' : 'give Gold'}.`;
+    }
     const shell = step.instruction.replace('Diplomacy on any empire, then Quick deals', 'then Quick deals').replace(/\bDiplomacy on /, '');
     if (kind === 'race-pill') return shell;
     // Another empire's page is on top: its back control returns to the race, where the row is.
@@ -320,13 +328,25 @@ function reachableInstruction(
   return step.instruction;
 }
 
+/** The map's own surface: MapCanvas's canvas, or the Rust map's canvas or bare wrapper, not a card standing on it. */
+export function onMapSurface(hit: Element | null): boolean {
+  return !!hit && (hit.matches('[data-game-map]') || (hit.matches('canvas.map-canvas') && !!hit.closest('[data-game-map]')));
+}
+
+/** The tile's place is inside the map's box, though a panel may stand over it. */
+function tileInWindow(hex: Hex): boolean {
+  const at = tileOnScreen(hex), map = document.querySelector<HTMLElement>('[data-game-map]')?.getBoundingClientRect();
+  return !!at && !!map && at.x >= map.left && at.x <= map.right && at.y >= map.top && at.y <= map.bottom;
+}
+
 function targetRect(target: AdvisorTarget): { x: number; y: number; width: number; height: number; tile: boolean; inset?: boolean; onFill?: boolean } | null {
   if (!target) return null;
   if (target.kind === 'tile') {
     const at = tileOnScreen(target.hex);
-    const map = document.querySelector<HTMLElement>('[data-game-map]')?.getBoundingClientRect();
-    if (!at || !map || at.x < map.left || at.x > map.right || at.y < map.top || at.y > map.bottom) return null;
-    if (!document.elementFromPoint(at.x, at.y)?.closest('[data-game-map]')) return null;
+    if (!at || !tileInWindow(target.hex)) return null;
+    // The map itself must be on top there: the Rust map's cards stand inside its [data-game-map] wrapper, and a ring on
+    // a card would point at the card.
+    if (!onMapSurface(document.elementFromPoint(at.x, at.y))) return null;
     const r = at.radius * 1.1;
     return { x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r, tile: true };
   }
@@ -338,6 +358,8 @@ function targetRect(target: AdvisorTarget): { x: number; y: number; width: numbe
   if (target.name === 'research' && inShell()) {
     return { x: r.left, y: r.top, width: r.width, height: r.height, tile: false, inset: true };
   }
+  // Improve's rows (Upgrade, Siege) sit right under their heading in a small window: the ring lies on the button's edge.
+  if (el?.closest('.improve-row')) return { x: r.left - 2, y: r.top - 2, width: r.width + 4, height: r.height + 4, tile: false, inset: true };
   // An Age card's Pay button fills its card under the card's last line: the ring is drawn on the button, not around it,
   // light on the gilt fill with a gilt line just outside it (#2147).
   if (target.name === 'ageCardPay' && el?.matches('.agc-pay')) return { x: r.left, y: r.top, width: r.width, height: r.height, tile: false, inset: true, onFill: true };
@@ -395,9 +417,15 @@ export function tileCardTops(target: DOMRect, cardHeight: number, windowHeight: 
   return target.top + target.height / 2 >= windowHeight / 2 ? [above, below] : [below, above];
 }
 
-/** Find an edge that leaves the target and other important map tiles visible at the usual height. */
-export function cardEdgePosition(rects: DOMRect[], cardWidth: number, cardHeight: number, windowWidth: number, top: number): number | null {
-  for (const left of [16, windowWidth - cardWidth - 16]) {
+/** Whether the card covers any of `rects`. */
+export function cardCovers(rects: DOMRect[], card: DOMRect): boolean {
+  return rects.some((r) => card.left < r.right && card.right > r.left && card.top < r.bottom && card.bottom > r.top);
+}
+
+/** Find a map edge, or else a place right beside one of `panels`, that covers none of `rects` with the card's top at `top`. */
+export function cardEdgePosition(rects: DOMRect[], cardWidth: number, cardHeight: number, windowWidth: number, top: number, panels: DOMRect[] = []): number | null {
+  const beside = panels.flatMap((r) => [r.right + 12, r.left - 12 - cardWidth]).filter((left) => left >= 16 && left <= windowWidth - cardWidth - 16);
+  for (const left of [16, windowWidth - cardWidth - 16, ...beside]) {
     const free = rects.every((r) => left + cardWidth + 8 <= r.left || left >= r.right + 8 || top + cardHeight + 8 <= r.top || top >= r.bottom + 8);
     if (free) return left + cardWidth / 2;
   }
@@ -422,6 +450,7 @@ export function AdvisorRing({ target, still, placed, onTargetKind }: { target: A
     // Null, not '': a new target whose first measure finds nothing (a tile under a panel) must still clear the old ring.
     let frame = 0, last: string | null = null, lastKind: TargetAnchorKind | null = null, marked: HTMLElement | null = null, jumps = 0, jumpedAt = -Infinity;
     let bring: (() => void) | null = null, brings = 0, broughtAt = performance.now();
+    const askedAt = performance.now();
     const measure = () => {
       // A control that only shows on hover (a technology's +) stays shown while the advisor points at it.
       // On the phone's Research page the card's filled Research steps back while the ring is on its buttons (research.css).
@@ -440,6 +469,12 @@ export function AdvisorRing({ target, still, placed, onTargetKind }: { target: A
         // The phone shell's first try keeps the selected unit in view too; a tile still covered after it gets the map alone.
         const s = useGame.getState(), unit = s.selection?.kind === 'unit' ? s.views?.[s.seat]?.units.find((u) => u.id === s.selection!.id) : null;
         s.jumpTo(jumps === 1 ? tileJump(target.hex, unit?.pos, mapViewport()?.zoom ?? 1, innerWidth, innerHeight) : target.hex, true);
+      }
+      // On the desktop a side panel can stand over the tile: bring it out once, as the step arrives, never against a later pan.
+      const waited = performance.now() - askedAt;
+      if (target.kind === 'tile' && !next && !inShell() && jumps < 1 && waited > 800 && waited < 1500 && tileInWindow(target.hex)) {
+        jumps++;
+        useGame.getState().jumpTo(target.hex, true);
       }
       // A control still without a ring (its sheet slid in after the first tries, or its row scrolls sideways) is brought into view again, a few times at most.
       if (target.kind === 'control' && !next && bring && brings < 6 && performance.now() - broughtAt > 500) { brings++; broughtAt = performance.now(); bring(); }
@@ -535,7 +570,7 @@ function usePractice() {
   }, [turn, ready, practise]);
   const researchWasOpen = useRef(false);
   useEffect(() => {
-    if (researchWasOpen.current && !techOpen && turn !== undefined && pendingResearchQueue(orders ?? [])?.length) practise(['closeResearch'], turn);
+    if (researchWasOpen.current && !techOpen && turn !== undefined && orders?.some((o) => o.type === 'SetResearch' || o.type === 'SetResearchQueue' || o.type === 'SetResearchGoal') && view && researchChosen(orders, view.research)) practise(['closeResearch'], turn);
     researchWasOpen.current = techOpen;
   }, [techOpen]);
 }
@@ -606,7 +641,7 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
   const turnClock = !!document.querySelector('.m-turn [role="timer"]');
   // Nothing to plan while the card is hidden (a takeover, the Guide, a paused game): the plan runs the engine.
   const advice = view && !hidden ? advisorSuggestion({ view, orders: orders[seat] ?? [], errors: errors[seat], selection,
-    humans: humans.length, remote: client?.kind === 'remote', canPing: useGame.getState().canPing(), pingArmed, canSuggestDeal: canQuoteDeal(client), discoveryTurn, yieldsVisible: overlays.yields, touch, phone: shell, shell, diplomacyTeam, touchQueue, techOpen, mode, turnLabel, turnClock, placingTile, placingBuild, placePreview: place?.preview ?? null, local: useGame.getState(),
+    humans: humans.length, remote: client?.kind === 'remote', canPing: useGame.getState().canPing(), pingArmed, canSuggestDeal: canQuoteDeal(client), dealPrice: (team, kind) => dealPrice(client, view, orders[seat] ?? [], team, kind), discoveryTurn, yieldsVisible: overlays.yields, touch, phone: shell, shell, diplomacyTeam, touchQueue, techOpen, mode, turnLabel, turnClock, placingTile, placingBuild, placePreview: place?.preview ?? null, local: useGame.getState(),
     researchQueueDrained: report?.events[seat]?.some((event) => event.type === 'ResearchQueueAdvanced' && event.player === view.me && event.next === null),
     events: report?.turn === view.turn - 1 ? report.events[seat] : [],
     eraUp: eraEntryFromReport(report, view, seat, reportHistory),
@@ -658,6 +693,8 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
   useEffect(() => { setCardTop(null); setCardLeft(null); setPlaceRect(null); }, [suggestion?.id, suggestion?.current, inPlacement]);
   // The card that last nudged the map to show the units it names: once per card and screen edge, so the player keeps the camera.
   const panned = useRef<string | null>(null);
+  // Where the map's camera was last seen, and when it last moved.
+  const moved = useRef<{ camera: string | null; at: number }>({ camera: null, at: -Infinity });
   // When the current card first showed at this edge: the nudge comes only then, never while the player is panning later.
   const shownAt = useRef<{ id: string; at: number } | null>(null);
   useLayoutEffect(() => {
@@ -700,6 +737,10 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
           const p = entity && tileOnScreen(entity.pos);
           if (p) selectedTile = new DOMRect(p.x - p.radius, p.y - p.radius, 2 * p.radius, 2 * p.radius);
         }
+        // The tile an open touch or site card describes. Not the card itself: it makes way for this one, and the two would chase each other.
+        const inspected = useMapTouch.getState().touchInfo?.hex;
+        const inspectedAt = inspected && tileOnScreen(inspected);
+        const inspectedTile = inspectedAt ? new DOMRect(inspectedAt.x - inspectedAt.radius, inspectedAt.y - inspectedAt.radius, 2 * inspectedAt.radius, 2 * inspectedAt.radius) : null;
         // The garrison lesson points at Diplomacy, but its held city must remain visible too.
         const heldCity = garrisonCardCity(suggestion.id, view);
         const heldAt = heldCity && tileOnScreen(heldCity.pos);
@@ -710,6 +751,8 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
         // The docked Settle legend floats above the bar and is outside the bar's measured box.
         const legendBox = document.querySelector('.map-lenses[data-docked="true"] .lens-legend')?.getBoundingClientRect();
         const legend = legendBox && legendBox.width > 0 && legendBox.height > 0 ? legendBox : null;
+        // What the connection banner says. (The advisor is hidden whenever its Rejoin and Leave show.)
+        const connection = document.querySelector('.game .conn-banner')?.getBoundingClientRect() ?? null;
         const ownCities = (view?.cities ?? []).filter((c) => c.owner === view?.me).map((c) => tileOnScreen(c.pos))
           .filter((p): p is NonNullable<typeof p> => !!p).map((p) => new DOMRect(p.x - 1.3 * p.radius, p.y - 2.3 * p.radius, 2.6 * p.radius, 3.3 * p.radius));
         // Units the card names (an early war's enemy army) stay in view where they can, like the player's own cities.
@@ -718,46 +761,89 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
         const named = (suggestion.keepClear ?? []).map((h) => ({ city: ownAt(h), p: tileOnScreen(h) })).filter((n): n is { city: boolean; p: NonNullable<typeof n.p> } => !!n.p)
           .map(({ city, p }) => city ? new DOMRect(p.x - 2.3 * p.radius, p.y - 2.3 * p.radius, 4.6 * p.radius, 3.3 * p.radius)
             : new DOMRect(p.x - p.radius, p.y - 1.6 * p.radius, 2 * p.radius, 2.6 * p.radius));
-        const every = [target, selectedTile, selectedControl, heldTile, tools, legend, ...ownCities, ...named].filter((r): r is DOMRect => !!r && r.width > 0);
+        // A step in the Victory race keeps the empires it is about in view: the strip of faces, and the open table.
+        const inRace = step?.target?.kind === 'control' && (step.target.name === 'coalition' || step.target.name === 'rivalRow');
+        const race = inRace ? [...document.querySelectorAll('.game .leader-ribbon, .game .lr-popover')].map((e) => e.getBoundingClientRect()) : [];
+        const every = [target, ...race, selectedTile, inspectedTile, selectedControl, heldTile, tools, legend, connection, ...ownCities, ...named].filter((r): r is DOMRect => !!r && r.width > 0);
         const blockers = every.filter((r) => r.right > box.left && r.left < box.right);
         const clearOf = (rects: DOMRect[]) => (top: number) => rects.every((r) => top + box.height + 8 <= r.top || top >= r.bottom + 8);
         // Keep the step target, the selection, and an open Settle legend and its controls visible.
-        const must = blockers.filter((r) => r === target || r === selectedTile || r === selectedControl || r === heldTile || r === legend || (legend !== null && r === tools));
+        const isMust = (r: DOMRect) => r === target || race.includes(r) || r === selectedTile || r === inspectedTile || r === selectedControl || r === heldTile || r === legend || (legend !== null && r === tools);
+        const must = blockers.filter(isMust);
         const home = 76;
         // The desktop frame's console runs along the foot: the card stays above it.
         const floor = innerHeight - box.height - 8 - (document.querySelector('.d-console')?.getBoundingClientRect().height ?? 0);
         // A tile target takes the side away from the middle of the window; other steps keep the usual slot.
         const tileToClear = step?.target?.kind === 'tile' ? target : heldTile;
         // Only a tile under the card's own column moves it out of the usual slot.
-        const tileTops = tileToClear && blockers.includes(tileToClear) ? tileCardTops(tileToClear, box.height, innerHeight) : [];
-        const options = [...tileTops, home, ...blockers.map((r) => r.bottom + 12), ...blockers.map((r) => r.top - 12 - box.height)]
-          .filter((top) => top >= 64 && top <= floor);
+        const topsFor = (rects: DOMRect[]) => [...(tileToClear && rects.includes(tileToClear) ? tileCardTops(tileToClear, box.height, innerHeight) : []),
+          home, ...rects.map((r) => r.bottom + 12), ...rects.map((r) => r.top - 12 - box.height)].filter((top) => top >= 64 && top <= floor);
+        const options = topsFor(blockers);
         const cities = blockers.filter((r) => r !== tools);
-        const best = options.find(clearOf(blockers)) ?? (legend ? undefined : options.find(clearOf(cities))) ?? options.find(clearOf(must));
+        const best = options.find(clearOf(blockers)) ?? (legend ? undefined : options.find(clearOf(cities))) ?? options.find(clearOf(must))
+          // With no room for all of them, what the step is about comes before the tile being read about.
+          ?? options.find(clearOf(must.filter((r) => r !== inspectedTile)));
         let next = best === undefined || best === home ? null : Math.round(best);
-        // No height clears every banner: try either map edge at the usual height.
+        // No height clears every banner, the connection banner stands in the usual place, or in a narrow window the usual place covers a side panel: try either map edge, then beside an open panel.
         let nextLeft: number | null = null;
-        // Judged for the CSS slot (the centre), not the card's current place, so it cannot flip back and forth.
-        const slot = innerWidth / 2 - box.width / 2;
+        // Judged for the CSS slot (the centre), not the card's current column, so it cannot flip back and forth.
+        const inColumn = (rects: DOMRect[], left: number) => rects.filter((r) => r.right > left && r.left < left + box.width);
+        // In the narrowest windows a card low in the centre would clip the turn button, so there the slot stops short of
+        // it. A card that fits higher up keeps the centre: moving it would only cover more of an open panel.
+        const dock = document.querySelector('.game .turn-action-dock')?.getBoundingClientRect();
+        const centre = innerWidth / 2 - box.width / 2;
+        const atCentre = inColumn(every, centre);
+        const centreTop = topsFor(atCentre).find(clearOf(atCentre));
+        const clipsDock = !!dock?.width && dock.left - 12 < centre + box.width && (centreTop === undefined || centreTop + box.height + 8 > dock.top);
+        const slot = clipsDock ? dock.left - 12 - box.width : centre;
+        // The banner stands in the usual place: a free edge of the map comes before a place further down, where the card could cover a unit.
+        const underBanner = !!connection && inColumn([connection], slot).length > 0;
         const slotFits = (rects: DOMRect[]) => {
-          const atSlot = rects.filter((r) => r.right > slot && r.left < slot + box.width);
-          const slotOptions = [home, ...atSlot.map((r) => r.bottom + 12), ...atSlot.map((r) => r.top - 12 - box.height)].filter((top) => top >= 64 && top <= floor);
-          return !atSlot.length || !!slotOptions.find(clearOf(atSlot));
+          const atSlot = inColumn(rects, slot);
+          return !atSlot.length || !!topsFor(atSlot).find(clearOf(atSlot));
         };
+        // The edges belong to the free map: never slide over the Victory race sidebar, Age cards, This Turn, minimap, an open unit or city panel, or the connection banner.
+        const panels = [...document.querySelectorAll('.game .leader-ribbon, .game .lr-popover, .game .sidebar-goal, .game .age-cards, .game .turn-action-dock, .game .turn-details, .d-rail, .minimap, .unit-panel, .city-panel, .game .conn-banner')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
         // Named units count when an edge can clear them too; otherwise the card places as if they were not named.
         const others = every.filter((r) => !named.includes(r));
-        if (!slotFits(every)) {
-          // The edges belong to the free map: never slide over the Victory race sidebar, This Turn, minimap, or an open unit or city panel.
-          const panels = [...document.querySelectorAll('.game .leader-ribbon, .game .lr-popover, .game .sidebar-goal, .game .turn-action-dock, .game .turn-details, .d-rail, .minimap, .unit-panel, .city-panel')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0);
+        // The card keeps its place while it covers nothing. While the map moves it also stays over a banner or the map
+        // tools, never over what the step is about, and is placed afresh once the map rests.
+        const view2d = mapViewport(), camera = view2d ? `${view2d.x},${view2d.y},${view2d.zoom}` : '';
+        if (moved.current.camera !== camera) moved.current = { camera, at: moved.current.camera === null ? -Infinity : performance.now() };
+        const panning = performance.now() - moved.current.at < 400;
+        const inWindow = box.left >= 0 && box.right <= innerWidth && box.top >= 64 && box.top <= floor;
+        if (inWindow && !cardCovers(panning ? every.filter(isMust) : [...every, ...panels], box)) {
+          next = cardTop;
+          nextLeft = cardLeft;
+        } else if (!slotFits(every) || underBanner || (innerWidth <= 960 && cardCovers(panels, new DOMRect(slot, best ?? home, box.width, box.height)))) {
           const edgeTops = [home, ...panels.map((r) => Math.round(r.bottom + 12))].filter((top, i, a) => top >= 64 && top <= floor && a.indexOf(top) === i);
           const passes = named.length && !slotFits(others) ? [every, others] : [every];
-          search: for (const rects of passes) {
+          // The usual column can't even clear what the step is about: a city's banner gives way before that does.
+          const musts = every.filter(isMust);
+          if (!slotFits(musts)) passes.push(musts);
+          // Out from under the banner, any free edge of the map comes before a place beside a panel, which is mid-map.
+          search: for (const rects of passes) for (const beside of underBanner ? [[], panels] : [panels]) {
             for (const edgeTop of edgeTops) {
-              const candidate = cardEdgePosition([...rects, ...panels], box.width, box.height, innerWidth, edgeTop);
+              const candidate = cardEdgePosition([...rects, ...panels], box.width, box.height, innerWidth, edgeTop, beside);
               if (candidate !== null) {
                 nextLeft = candidate;
                 next = edgeTop === home ? null : edgeTop;
                 break search;
+              }
+            }
+          }
+          // A narrow window has no place clear of the side panels too: the control the step rings still wins.
+          if (nextLeft === null && target && !slotFits([target])) {
+            // A tile gives up the clear ring around it before the tile itself is covered.
+            const tight = step?.target?.kind === 'tile' ? [target, new DOMRect(target.x + target.width / 4, target.y + target.height / 4, target.width / 2, target.height / 2)] : [target];
+            last: for (const rect of tight) {
+              for (const edgeTop of edgeTops) {
+                const candidate = cardEdgePosition([rect], box.width, box.height, innerWidth, edgeTop);
+                if (candidate !== null) {
+                  nextLeft = candidate;
+                  next = edgeTop === home ? null : edgeTop;
+                  break last;
+                }
               }
             }
           }
@@ -774,11 +860,12 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
             panned.current = shown;
             let shift = nextLeft < innerWidth / 2 ? right + 8 - Math.min(...covered.map((r) => r.left)) : left - 8 - Math.max(...covered.map((r) => r.right));
             // The step's tile keeps the clear margin the map's selection reveal wants from the side panels
-            // (`MapCanvas` hudObstacles), so a click on it next does not move the map a second time.
+            // (`MapCanvas` hudObstacles), so a click on it next does not move the map a second time
+            // (a city's wider banner may still move it a little).
             const at = step?.target?.kind === 'tile' ? tileOnScreen(step.target.hex) : null;
             if (at) {
               const margin = Math.max(100, 2.5 * at.radius);
-              for (const r of document.querySelectorAll('.game .report, .game .vp, .game .seatbar, .game .left-dock > *, .game .minimap, .game .map-lenses')) {
+              for (const r of document.querySelectorAll('.game .report, .game .vp, .game .seatbar > *, .game .left-dock > *, .game .minimap, .game .map-lenses')) {
                 const b = r.getBoundingClientRect();
                 if (!b.width || b.bottom + 10 <= at.y - margin || b.top - 10 >= at.y + margin) continue;
                 if (shift > 0 && b.left >= at.x) shift = Math.min(shift, b.left - 10 - margin - at.x);
@@ -788,6 +875,7 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
             if (Math.sign(shift) === (nextLeft < innerWidth / 2 ? 1 : -1)) centerOnWorld(viewport.x - shift / viewport.zoom, viewport.y, true);
           }
         }
+        if (nextLeft === null && slot < centre) nextLeft = slot + box.width / 2;
         if (next !== cardTop) setCardTop(next);
         if (nextLeft !== cardLeft) setCardLeft(nextLeft);
       }
@@ -796,19 +884,6 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
     measure();
     return () => cancelAnimationFrame(frame);
   }, [hidden, suggestion?.id, suggestion?.current, modal, inPlacement, selection, view, cardTop, cardLeft]);
-  useLayoutEffect(() => {
-    const el = card.current, game = document.querySelector<HTMLElement>('.game');
-    if (!el || !game) return;
-    // Revealing supplies moves the phone card without resizing it. Let its offset follow the strip.
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      game.style.setProperty('--hint-bottom', shell ? `calc(var(--story-top) + ${rect.height}px)` : `${rect.bottom - game.getBoundingClientRect().top}px`);
-    };
-    measure();
-    const resize = new ResizeObserver(measure);
-    resize.observe(el);
-    return () => { resize.disconnect(); game.style.removeProperty('--hint-bottom'); };
-  }, [hidden, suggestion?.id, suggestion?.current, modal, inPlacement, shell]);
   if (hidden || !suggestion) return null;
   const asked = suggestion.steps[suggestion.current];
   const step = asked && shell ? shellMoveStep(asked, mode === 'move') : asked;
@@ -821,7 +896,7 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
     : inPlacement && placeRect
       ? { left: placeRect.left, top: placeRect.top, bottom: 'auto', width: placeRect.width }
       : cardTop !== null || cardLeft !== null
-        ? { ...(cardTop !== null ? { top: cardTop, bottom: 'auto' } : {}), ...(cardLeft !== null ? { left: cardLeft } : {}) }
+        ? { ...(cardTop !== null ? { top: cardTop, bottom: 'auto' } : {}), ...(cardLeft !== null ? { left: cardLeft, transform: 'translateX(-50%)' } : {}) }
         : undefined;
   const resolvedStepTarget = step?.target?.kind === 'control' ? targetElement(step.target) : null;
   const effectiveAnchorKind = liveAnchorKind ?? targetAnchorKind(resolvedStepTarget);
@@ -834,14 +909,14 @@ export function Advisor({ shell = false }: { shell?: boolean } = {}) {
       {(modal || inPlacement) && seal}
       <div className="advisor-copy" role="status" aria-live="polite" aria-atomic="true">
         <h3>{seal}<span>{suggestion.title}</span></h3>
-        <p>{suggestion.why}</p>
+        <p>{keepTurns(suggestion.why)}</p>
         {/* The how-it-works line is for reading before acting: step 1 only, so later steps leave the map clear. */}
         {/* Once a unit on the city is in hand (step 1 rings its Open city link) the player has read it: the shorter card
             then fits beside the map's panels instead of over the selection. */}
         {suggestion.detail && suggestion.current === 0 && !(step?.target?.kind === 'control' && step.target.name === 'openCity') && <p className="advisor-detail">{suggestion.detail}</p>}
       </div>
       {step && <div className="advisor-step">{suggestion.steps.length > 1 && <span className="advisor-count">Step {suggestion.current + 1} of {suggestion.steps.length}</span>}
-        <strong>{stepInstruction(step, effectiveAnchorKind, anchorLabel(step.target, resolvedStepTarget))}</strong>{step.key && <Kbd>{step.key}</Kbd>}{modal && <span className="advisor-dialog-why">{suggestion.why}</span>}
+        <strong>{stepInstruction(step, effectiveAnchorKind, anchorLabel(step.target, resolvedStepTarget))}</strong>{step.key && <Kbd>{step.key}</Kbd>}{modal && <span className="advisor-dialog-why">{keepTurns(suggestion.why)}</span>}
       </div>}
       <div className="advisor-actions">
         {welcome ? <button className="btn primary" onClick={() => markSeen('welcome')}>Continue {!touch && <Kbd>Return</Kbd>}</button>

@@ -111,6 +111,8 @@ as before.
 
 Every web build, and CI's app build, also runs `tools/release/check-dist-refs.mjs`: it fails if the JS, CSS or HTML
 points to a file the build does not contain (a link to a folder, such as `/`, counts when the folder has an `index.html`).
+A file that only a kept older build's scripts or styles name, and that the live site had already lost, is listed as
+a warning (`unavailable` in `asset-history.json`) and does not stop the build.
 
 ## The iPhone test build (TestFlight)
 
@@ -120,13 +122,15 @@ website. A phone change reaches testers only when a new build is cut.
 
 A build is cut on its own (maintainer, 2026-12-16):
 
-- when a merge to `master` changes the phone interface (`app/src/mobile/`) or the shell (`mobile/`);
+- when a merge to `master` changes the phone interface (`app/src/mobile/`), the shell (`mobile/`) or the phone's
+  native engine (`crates/native/` and the `crates/render/`, `crates/client/` and `crates/wasm/` it builds on,
+  `app/src/platform/nativeEngine.ts`, `tools/release/ios-engine.sh`);
 - every night at 08:17 UTC, if anything under `app/`, `crates/` or `mobile/` changed in the last 25 hours, so
   phone work that lives elsewhere in `app/` reaches testers within a day. A failed nightly run is not retried: the
   next night looks back 25 hours again, so run the workflow by hand after fixing it.
 
 To cut one by hand: Actions → **iPhone test build** → Run workflow, on `master`. The version field is optional
-(default: `version` in `app/package.json`). `.github/workflows/ios-testflight.yml` then runs three jobs:
+(default: `version` in `app/package.json`). `.github/workflows/ios-testflight.yml` then runs five jobs (a sixth, `screens`, runs only on pull requests labelled `screens` and on a by-hand run with `screens_of`):
 
 1. `web` builds `app/dist` through the shared `app-dist.yml` workflow (`tools/release/app-dist.sh`, the same files
    the desktop app gets): `scripts/build-web.sh` as the website's deploy runs it, less the files only the website
@@ -134,15 +138,28 @@ To cut one by hand: Actions → **iPhone test build** → Run workflow, on `mast
    about 270 MB, checked against the manifest's SHA-256). The website streams the
    films; the app carries them so a whole game plays with no connection (maintainer, 2026-12-19,
    `docs/design/decisions/2026-12/19-iphone-app-plays-offline.md`).
-2. `archive` copies that build into the shell on a Mac runner (`npx cap sync ios`), adds Capacitor's licence
+2. `native-engine` plays that build in Chromium with WebAssembly removed, its engine calls answered by the native
+   engine (`crates/native`, built for Linux as `legatum-engine-stdio`; `app/e2e-hosted/native-engine.spec.ts`), and
+   checks a save made that way loads back. The phone runs the engine as native code, not WebAssembly, so the game
+   plays with Lockdown Mode on (maintainer, 2026-12-20, `docs/design/decisions/2026-12/20-iphone-native-engine.md`).
+3. `ios-engine` builds the native engine for iPhones on its own Mac runner, at the same time as `web`
+   (`tools/release/ios-engine.sh`: the Rust crate as a static library for the device and the simulator in one cargo
+   run, packed as `LegatumEngineC.xcframework`, which is not in Git), with a Rust cache that only `master` saves.
+   Built after `web` and from scratch, it was most of a pull request's half-hour wait for this workflow.
+4. `archive` takes that engine and the web build, copies the web build into the shell on a Mac runner (`npx cap sync ios`), adds the native engine's Rust crates and Capacitor's licence
    notices (`mobile/scripts/add-licenses.mjs`) and builds an unsigned archive, failing if any film is missing. The build number is the UTC minute
    (`202612151530`), so each upload is higher than the last.
-3. `upload` signs the archive and sends it to TestFlight. It is the only job that reads the App Store Connect key,
+5. `upload` signs the archive and sends it to TestFlight, once `native-engine` has passed too. It is the only job that reads the App Store Connect key,
    and it checks out and installs nothing. It runs only on `master` (a merge, the nightly run or a manual run),
    never for a pull request.
 
+`screens` is for reviewers: on a pull request labelled `screens` it opens the native pages listed in the page files of `mobile/ios/screens/` in the iOS Simulator, on the engine
+`ios-engine` built, and keeps the pictures for a week as the `native-screens` artifact (`mobile/README.md`). It can
+also be run by hand to photograph another branch (`screens_of`); such a run is refused on `master`, runs only
+`ios-engine` and `screens`, and builds no app to sign or upload. It reads no secrets, and does nothing if the repository is private, where Mac runners cost money (a by-hand run then builds nothing at all).
+
 Apple processes an upload for a few minutes before it shows in TestFlight. A pull request that changes `mobile/`,
-the workflow, `app-dist.yml`, `tools/release/app-dist.sh` or `tools/release/bundle-films.mjs` runs jobs 1 and 2 only, as a build check. Without the secrets below the upload is skipped with a
+the workflow, `app-dist.yml`, `tools/release/app-dist.sh`, `tools/release/bundle-films.mjs` or the native engine runs jobs 1 to 4, as a build check (and `screens` too if the pull request is labelled `screens`). Without the secrets below the upload is skipped with a
 notice.
 
 ### One-time setup
@@ -202,7 +219,9 @@ Every distributed build carries `THIRD_PARTY_LICENSES.txt`, written by `tools/re
 from the locked dependency graph: the crates in the build, the production npm packages and the two bundled fonts
 with their SIL Open Font License texts. The web build serves it at `/THIRD_PARTY_LICENSES.txt` and shows it in
 the game under How to Play → Credits → Open-source licences. The iPhone test build adds the shell's own
-packages to the same file (`mobile/scripts/add-licenses.mjs`). A
+packages and the Rust crates only its native engine links (`crates/native` on `aarch64-apple-ios`, minus the web
+build's crates) to the same file (`mobile/scripts/add-licenses.mjs`, which runs
+`third-party-licenses.mjs --append-native`). A
 crate that ships no licence file gets the standard text from `tools/release/license-texts/`; the script fails
 and names the crate when that folder has no text for its licence.
 

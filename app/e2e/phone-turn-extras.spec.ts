@@ -20,9 +20,8 @@ async function startGame(page: Page, people?: string, advisor = false) {
   await page.getByRole('button', { name: /^(Single Player|New game)/ }).tap();
   await setMapSeed(page, '424242');
   if (people) {
-    await page.getByRole('button', { name: 'Change' }).tap();
-    for (let i = 0; i < 14 && !(await page.getByRole('tab', { name: people, exact: true }).count()); i++) await page.getByRole('tablist', { name: 'Peoples' }).getByRole('tab').last().tap();
-    await page.getByRole('tab', { name: people, exact: true }).tap();
+    await page.getByRole('button', { name: /^You play: / }).tap();
+    await page.getByTestId('people-roster').getByRole('button', { name: new RegExp(`^${people}\\b`) }).tap();
     await page.getByRole('button', { name: `Play as ${people}` }).tap();
   }
   await page.getByRole('button', { name: /^Start game/ }).tap();
@@ -51,6 +50,80 @@ const noSideways = async (page: Page) => expect(await page.evaluate(() => docume
 test.describe.configure({ mode: 'parallel' });
 for (const size of SIZES) test.describe(`Turn and menu leftovers at ${size.width}×${size.height}`, () => {
   test.use({ viewport: size, hasTouch: true, isMobile: true });
+
+  test('watching AI empires, the turn number opens the Turn report alone: nothing asks for orders', async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.goto('/?client=wasm');
+    await page.getByRole('button', { name: /^(Single Player|New game)/ }).tap();
+    await setMapSeed(page, '424242');
+    const watch = page.getByRole('radio', { name: 'Watch', exact: true });
+    if (!await watch.isVisible()) await page.getByRole('button', { name: /^More options/ }).tap();
+    await watch.tap();
+    await page.getByRole('button', { name: 'Watch AI vs AI' }).tap();
+    await expect(page.getByTestId('playback-bar')).toBeVisible({ timeout: 60_000 });
+    const sheet = page.getByTestId('this-turn-sheet');
+    const onlyReport = async (shot: string) => {
+      await page.locator('.m-turn').tap();
+      await expect(sheet.getByRole('heading', { name: 'Turn report' })).toBeVisible();
+      await expect(sheet.locator('[role=tablist], footer, [data-testid=goal-row], .m-orders')).toHaveCount(0);
+      await expect(sheet).not.toContainText(/needs? (you|orders)|Ready|End turn|Next:/);
+      await noSideways(page);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/watch-report-${shot}-${size.width}.png` });
+      await sheet.getByRole('button', { name: 'Close Turn report' }).tap();
+      await expect(sheet).toHaveCount(0);
+    };
+    await onlyReport('start');
+    const step = async (turn: number) => {
+      await page.getByTestId('playback-forward').tap();
+      await expect.poll(async () => (await state(page)).turn, { timeout: 90_000 }).toBe(turn);
+      await expect(page.locator('.m-turn')).toBeVisible({ timeout: 30_000 });
+    };
+    await step(2);
+    await onlyReport('one');
+    await step(3);
+    await onlyReport('god');
+    // God view knows every empire: none is "not met yet".
+    await page.locator('.m-race').tap();
+    await expect(page.locator('[data-testid^="race-row-"]')).toHaveCount(6);
+    if (SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: `${SHOTS}/watch-race-god-${size.width}.png` }); }
+    await page.getByRole('button', { name: 'Close the Victory race' }).tap();
+    await expect(page.getByTestId('race-page')).toHaveCount(0);
+    // Following one empire, too.
+    await page.getByTestId('playback-perspective').tap();
+    await page.getByTestId('perspective-sheet').getByRole('radio').nth(1).tap();
+    await onlyReport('empire');
+    // The Victory race names every empire, with nothing to offer or answer (issue 2693).
+    await page.locator('.m-race').tap();
+    const race = page.getByTestId('race-page');
+    await expect(race).toBeVisible();
+    await expect(race).not.toContainText(/\byou\b|\byour\b|Peace|Alliance/i);
+    await expect(race.getByTestId('race-tab-deals')).toHaveCount(0);
+    await noSideways(page);
+    if (SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: `${SHOTS}/watch-race-${size.width}.png` }); }
+    const row = race.locator('button.m-vr-row').first();
+    const name = await row.locator('.m-vr-name').innerText();
+    await row.tap();
+    await expect(race.getByTestId('ledger-head').locator('.m-vr-name')).toHaveText(name);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/watch-ledger-${size.width}.png` });
+    await race.getByRole('button', { name: 'Close the Victory race' }).tap();
+    await expect(race).toHaveCount(0);
+    // Closed on an older turn, it opens again on the latest.
+    await page.locator('.m-turn').tap();
+    await sheet.getByRole('button', { name: /^Previous turn/ }).tap();
+    await expect(sheet.locator('[data-report-turn="1"]')).toBeVisible();
+    await sheet.getByRole('button', { name: 'Close Turn report' }).tap();
+    await page.locator('.m-turn').tap();
+    await expect(sheet.locator('[data-report-turn="2"]')).toBeVisible();
+    // The arrow with nowhere to go is greyed.
+    const ink = (name: RegExp) => sheet.getByRole('button', { name }).locator('.icon').evaluate((e) => getComputedStyle(e).color);
+    expect(await ink(/^This is the latest report/)).not.toBe(await ink(/^Previous turn/));
+    await sheet.getByRole('button', { name: 'Close Turn report' }).tap();
+    // Opening it while the game plays pauses, so the report holds still.
+    await page.getByTestId('playback-play').tap();
+    await page.locator('.m-turn').tap();
+    await expect(sheet).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().observer.playing)).toBe(false);
+  });
 
   test('Load an earlier turn is a page: the turns played again are named and the chosen turn is marked in ink', async ({ page }) => {
     test.setTimeout(180_000);
@@ -92,6 +165,10 @@ for (const size of SIZES) test.describe(`Turn and menu leftovers at ${size.width
     expect(mark).not.toBe('rgba(0, 0, 0, 0)');
     expect(ink).not.toBe('');
     await expect(pageEl.getByTestId('earlier-forecast')).toHaveText('Turn 1 is played again. What you did in it is lost.');
+    // Orders already given this turn go too: the dock says so, and its button stays on screen.
+    await page.evaluate(() => (window as unknown as { legatum: { setState(s: object): void } }).legatum.setState({ orders: [[{ type: 'SkipUnit', unit: 1 }]] }));
+    await expect(pageEl.getByTestId('earlier-forecast')).toHaveText('Turn 1 is played again. What you did in it, and your orders this turn, are lost.');
+    await expect(pageEl.getByRole('button', { name: 'Go back to turn 1' })).toBeInViewport({ ratio: 1 });
     const go = pageEl.getByRole('button', { name: 'Go back to turn 1' });
     await expect(go).toBeVisible();
     expect(await filled(pageEl)).toBe(1);
@@ -187,6 +264,8 @@ for (const size of SIZES) test.describe(`Turn and menu leftovers at ${size.width
 
     // Ordering it: the row then says it is ordered, with × to cancel.
     await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().set({ goalDialog: 'Tomb' }));
+    // The plate is hidden until its pictures decode (data-ready): wait before hit-testing its button.
+    await expect(plate).toHaveAttribute('data-ready', 'true');
     await uncovered(confirm);
     await confirm.tap();
     await expect(plate).toHaveCount(0);

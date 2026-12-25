@@ -274,12 +274,12 @@ describe('Observer timelapse state & hotkeys', () => {
 
   it('scales battle cue impact timing with observerAnimElapsedMs at 4x speed through the turn boundary', () => {
     const hex = { q: 2, r: 3 };
-    const cues = [{ hex, text: '−24', tone: 'bad' as const, alpha: 1, rise: 0 }];
+    const cues = [{ hex, unit: null, text: '−24', tone: 'bad' as const, alpha: 1, rise: 0 }];
     const delay = () => 800;
     const anim = { start: 1_000, duration: 500, rate: 4, plan: { total: 1600 } };
 
     // Just before scaled impact (199ms wall = 796ms anim): cue has not popped yet.
-    expect(cuesAt(cues, observerAnimElapsedMs(anim, 1_199), false, delay)).toEqual([]);
+    expect(cuesAt(cues, observerAnimElapsedMs(anim, 1_199), false, delay).map((c) => c.alpha)).toEqual([0]);
     // Exactly at scaled impact (200ms wall = 800ms anim): cue appears at full opacity.
     const onImpact = cuesAt(cues, observerAnimElapsedMs(anim, 1_200), false, delay);
     expect(onImpact).toHaveLength(1);
@@ -296,7 +296,7 @@ describe('Observer timelapse state & hotkeys', () => {
     let now = 1_000;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     const hex = { q: 2, r: 3 };
-    const cues = [{ hex, text: '−24', tone: 'bad' as const, alpha: 1, rise: 0 }];
+    const cues = [{ hex, unit: null, text: '−24', tone: 'bad' as const, alpha: 1, rise: 0 }];
     const cueStart = 1_000;
     try {
       useGame.setState({
@@ -312,14 +312,14 @@ describe('Observer timelapse state & hotkeys', () => {
       const prevAnim = useGame.getState().anim!;
       const elapsedAt4x = observerAnimElapsedMs(prevAnim, now);
       expect(elapsedAt4x).toBeGreaterThan(CUE_HOLD_MS + CUE_FADE_MS);
-      expect(cuesAt(cues, elapsedAt4x, false)).toEqual([]);
+      expect(cuesAt(cues, elapsedAt4x, false).map((c) => c.alpha)).toEqual([0]);
 
       // Switching to 8x while paused clears `anim`, so MapCanvas rebases `cues.start` before falling back to wall time.
       useGame.getState().observerSetSpeed(8);
       expect(useGame.getState().anim).toBeNull();
       const rebasedStart = rebaseCueStart(cueStart, prevAnim, now);
-      expect(cuesAt(cues, now - rebasedStart, false)).toEqual([]);
-      expect(cuesAt(cues, now + 500 - rebasedStart, false)).toEqual([]);
+      expect(cuesAt(cues, now - rebasedStart, false).map((c) => c.alpha)).toEqual([0]);
+      expect(cuesAt(cues, now + 500 - rebasedStart, false).map((c) => c.alpha)).toEqual([0]);
     } finally {
       useGame.setState({ anim: null });
     }
@@ -462,9 +462,12 @@ describe('timelapseRecorder', () => {
 
     try {
       const onStop = vi.fn();
+      canvas.setAttribute('data-game-map', '');
       const handle = startTimelapseRecording(canvas, 3, { onStop });
+      expect(canvas.hasAttribute('data-map-recording')).toBe(true);
       expect(handle.isRecording()).toBe(true);
       handle.stop(25);
+      expect(canvas.hasAttribute('data-map-recording')).toBe(false);
       expect(handle.isRecording()).toBe(false);
       expect(stopTrack).toHaveBeenCalledTimes(1);
       expect(onStop).toHaveBeenCalledWith('legatum-timelapse-t3-t25.mp4', 10);
@@ -497,12 +500,14 @@ describe('timelapseRecorder', () => {
     }
 
     try {
+      canvas.setAttribute('data-game-map', '');
       globalThis.MediaRecorder = ThrowingCtorRecorder as unknown as typeof MediaRecorder;
       expect(() => startTimelapseRecording(canvas, 1)).toThrow('unsupported codec');
       expect(stopTrack).toHaveBeenCalledTimes(1);
 
       globalThis.MediaRecorder = ThrowingStartRecorder as unknown as typeof MediaRecorder;
       expect(() => startTimelapseRecording(canvas, 1)).toThrow('start failed');
+      expect(canvas.hasAttribute('data-map-recording')).toBe(false);
       expect(stopTrack).toHaveBeenCalledTimes(2);
     } finally {
       (HTMLCanvasElement.prototype as unknown as { captureStream?: (fps?: number) => MediaStream }).captureStream = origCapture;

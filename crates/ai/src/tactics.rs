@@ -5,10 +5,10 @@ use crate::analysis::threat_power;
 use crate::composition;
 use crate::scripted::Planner;
 use legatum_core::los;
-use legatum_core::path::find_path;
+use legatum_core::path::find_path_by_index_within;
 use legatum_core::rules::movement::can_step;
 use legatum_core::view::UnitView;
-use legatum_core::{Hex, Order, Terrain, city_strike_target, forecast_city_strike};
+use legatum_core::{Hex, Order, Terrain, city_strike_target, forecast_city_strike_quiet};
 use legatum_core::{combat, data};
 
 /// Exact mean of the engine's damage rolls, capped at the target's current HP.
@@ -252,23 +252,6 @@ impl Planner<'_> {
     /// The threat a ranged shot removes (see `enemy_threat`), for an enemy with `remaining` HP
     /// after shots already ordered this turn. A kill removes all of it; damage it survives
     /// counts half, since the unit still acts next turn, weakened and closer to death.
-    /// Sparta regiments heal only by kills and captures: a kill restores up to 100 HP to
-    /// the units that damaged the victim. Worth the attacker's missing HP at its kill chance,
-    /// in `shot_value` units (a whole kill against a 20-strength threat is 200,000).
-    pub(crate) fn sparta_kill_heal_value(
-        &self,
-        u: &UnitView,
-        f: &legatum_core::BattleForecast,
-    ) -> i64 {
-        if self.faction != legatum_core::Faction::Sparta
-            || !self.rule_on(legatum_core::experiments::FactionRule::SpartaKillHeal)
-            || data::unit_class(u.kind) != Some(legatum_core::UnitClass::Melee)
-        {
-            return 0;
-        }
-        i64::from(f.win_chance.min(100)) * 20 * i64::from((data::UNIT_HP - u.hp).clamp(0, 100))
-    }
-
     pub(crate) fn flower_wars_value(
         &self,
         u: &UnitView,
@@ -540,7 +523,7 @@ impl Planner<'_> {
             }
         }
         for city in &self.ctx.enemy_cities {
-            if let Some(shot) = forecast_city_strike(self.view(), city, u, pos) {
+            if let Some(shot) = forecast_city_strike_quiet(self.view(), city, u, pos) {
                 incoming += shot.expected_damage(u.hp);
                 let worst = shot.damage_at_roll(combat::ROLL_MAX);
                 worst_incoming += worst;
@@ -606,8 +589,7 @@ impl Planner<'_> {
                 if let Some((unit, to)) = relief.into_iter().find_map(|u| {
                     let spot = enemy
                         .pos
-                        .within(u.range)
-                        .into_iter()
+                        .within_iter(u.range)
                         .filter(|h| {
                             *h != u.pos
                                 && *h != enemy.pos
@@ -665,7 +647,7 @@ impl Planner<'_> {
         }
         for city in &self.ctx.enemy_cities {
             if city_strike_target(self.view(), city) == Some(u.id)
-                && let Some(shot) = forecast_city_strike(self.view(), city, u, u.pos)
+                && let Some(shot) = forecast_city_strike_quiet(self.view(), city, u, u.pos)
             {
                 certain += shot.damage_at_roll(combat::ROLL_MIN);
             }
@@ -677,21 +659,63 @@ impl Planner<'_> {
     /// hex distance alone. Unknown terrain is conservatively cheap; do not rely on
     /// other units staying put to block a threat during simultaneous movement.
     pub(crate) fn threat_reaches_this_turn(&self, e: &UnitView, to: Hex) -> bool {
-        if e.pos.distance(to) > e.max_moves.max(1) {
+        let dist = e.pos.distance(to);
+        if dist > e.max_moves.max(1) {
             return false;
         }
-        // find_path reads only the map's geometry.
-        let map = self.movement_map();
-        let cost = |h| {
-            let t = self.view().tile(h)?;
-            t.terrain.map_or(Some(1), |_| t.move_cost())
-        };
-        let Some(path) = find_path(map, e.pos, to, cost) else {
+        if dist == 0 {
+            return true;
+        }
+        let view = self.view();
+        let (packed, has_roads) = view.tiles.packed_tiles();
+        #[inline(always)]
+        fn tile_step_cost(p: u16) -> Option<i32> {
+            let c = (p >> legatum_core::view::PACKED_COST_SHIFT) as i32;
+            (c != 0).then_some(c)
+        }
+        if dist == 1 {
+            if view.index(e.pos).is_none() {
+                return false;
+            }
+            let Some(cost) = view.index(to).and_then(|bi| tile_step_cost(packed[bi])) else {
+                return false;
+            };
+            return can_step(e.max_moves, e.max_moves, cost);
+        }
+        struct ThreatStepCost<'a> {
+            packed: &'a [u16],
+        }
+        impl legatum_core::path::IndexedCost for ThreatStepCost<'_> {
+            #[inline(always)]
+            fn edge_cost(&self, _ai: usize, bi: usize, _dir: usize) -> Option<i32> {
+                let p = self.packed[bi];
+                let c = (p >> legatum_core::view::PACKED_COST_SHIFT) as i32;
+                if c == 0 {
+                    return None;
+                }
+                Some(
+                    c * legatum_core::path::STEP_SCALE
+                        - i32::from((p & legatum_core::view::PACKED_ROAD) != 0)
+                        + i32::from((p & legatum_core::view::PACKED_COAST) != 0),
+                )
+            }
+        }
+        let cost_fn = ThreatStepCost { packed };
+        let Some(path) = legatum_core::path::find_path_on_grid_scaled_dir_within_cost(
+            view.width,
+            view.height,
+            has_roads,
+            e.pos,
+            to,
+            e.max_moves,
+            &cost_fn,
+        ) else {
             return false;
         };
         let mut moves = e.max_moves;
         for h in path {
-            let cost = cost(h).expect("path is passable");
+            let bi = view.index(h).expect("path is on map");
+            let cost = tile_step_cost(packed[bi]).expect("path is passable");
             if !can_step(moves, e.max_moves, cost) {
                 return false;
             }
@@ -706,21 +730,64 @@ impl Planner<'_> {
         self.exposure_key(pos).0
     }
 
+    #[inline]
+    pub(crate) fn exposure_at_index(&self, i: usize) -> i32 {
+        let city = if self.ctx.enemy_cities.is_empty() {
+            0
+        } else {
+            let grid = self
+                .city_exposure_grid
+                .get_or_init(|| self.build_city_exposure_grid());
+            grid[i].0
+        };
+        city + self.enemy_exposure_key_at(i).0
+    }
+
     /// Prefer fewer/weaker threats, then less distance left to escape their reach.
     pub(crate) fn exposure_key(&self, pos: Hex) -> (i32, i32) {
         let Some(i) = self.view().index(pos) else {
             return self.compute_exposure_key(pos);
         };
-        if let Some(key) = self.exposure_memo.borrow().get(i).copied().flatten() {
-            return key;
+        let city = if self.ctx.enemy_cities.is_empty() {
+            (0, 0)
+        } else {
+            let grid = self
+                .city_exposure_grid
+                .get_or_init(|| self.build_city_exposure_grid());
+            grid[i]
+        };
+        let units = self.enemy_exposure_key_at(i);
+        (city.0 + units.0, city.1 + units.1)
+    }
+
+    fn build_city_exposure_grid(&self) -> Vec<(i32, i32)> {
+        let v = self.view();
+        let w = v.width;
+        let h_dim = v.height;
+        let mut grid = vec![(0i32, 0i32); v.tiles.len()];
+        for c in &self.ctx.enemy_cities {
+            if !legatum_core::city_fires(c) {
+                continue;
+            }
+            let Some(ci) = v.index(c.pos) else {
+                continue;
+            };
+            let strength = combat::city_defense_vs_total(
+                v.rule_experiments,
+                v.faction_of(c.owner),
+                c.population,
+                u8::from(c.walls) + c.fort_tier(),
+                0,
+                c.hp,
+                v.era_of(c.owner),
+            );
+            legatum_core::settlement::for_each_within(w, h_dim, ci, 2, |i| {
+                let remaining = 3 - c.pos.distance(self.ctx.hex_at(i));
+                grid[i].0 += strength;
+                grid[i].1 += remaining;
+            });
         }
-        let key = self.compute_exposure_key(pos);
-        let mut memo = self.exposure_memo.borrow_mut();
-        if memo.is_empty() {
-            memo.resize(self.view().tiles.len(), None);
-        }
-        memo[i] = Some(key);
-        key
+        grid
     }
 
     fn compute_exposure_key(&self, pos: Hex) -> (i32, i32) {
@@ -731,16 +798,15 @@ impl Planner<'_> {
             .fold((0, 0), |(power, depth), c| {
                 let remaining = (3 - c.pos.distance(pos)).max(0);
                 if legatum_core::city_fires(c) && remaining > 0 {
-                    let strength = combat::city_defense_for_rules(
+                    let strength = combat::city_defense_vs_total(
                         self.view().rule_experiments,
                         self.view().faction_of(c.owner),
                         c.population,
-                        c.walls,
-                        c.fort_tier(),
+                        u8::from(c.walls) + c.fort_tier(),
+                        0,
                         c.hp,
                         self.view().era_of(c.owner),
-                    )
-                    .total;
+                    );
                     (power + strength, depth + remaining)
                 } else {
                     (power, depth)
@@ -761,7 +827,76 @@ impl Planner<'_> {
         }
     }
 
+    #[inline]
+    fn enemy_exposure_key_at(&self, i: usize) -> (i32, i32) {
+        if self.ctx.threat_units.is_empty() {
+            return (0, 0);
+        }
+        let grid = self
+            .enemy_exposure_grid
+            .get_or_init(|| self.build_enemy_exposure_grid());
+        grid[i]
+    }
+
     pub(crate) fn enemy_exposure_key(&self, pos: Hex) -> (i32, i32) {
+        if self.ctx.threat_units.is_empty() {
+            return (0, 0);
+        }
+        let Some(i) = self.view().index(pos) else {
+            return self.compute_enemy_exposure_key(pos);
+        };
+        self.enemy_exposure_key_at(i)
+    }
+
+    fn build_enemy_exposure_grid(&self) -> Vec<(i32, i32)> {
+        let v = self.view();
+        let w = v.width;
+        let h_dim = v.height;
+        let mut grid = vec![(0i32, 0i32); v.tiles.len()];
+        for e in &self.ctx.threat_units {
+            if !e.military {
+                continue;
+            }
+            let max_reach = e.max_moves.max(if e.ranged > 0 { e.range } else { 0 });
+            if max_reach <= 0 {
+                continue;
+            }
+            let Some(ei) = v.index(e.pos) else {
+                continue;
+            };
+            let e_power = threat_power(v, e);
+            let e_region = self.ctx.move_region[ei];
+            legatum_core::settlement::for_each_within(w, h_dim, ei, max_reach, |i| {
+                let pos = self.ctx.hex_at(i);
+                let distance = e.pos.distance(pos);
+                let melee_reach = if e.max_moves + 1 > distance
+                    && e_region != 0
+                    && self.ctx.move_region[i] == e_region
+                {
+                    e.max_moves
+                } else {
+                    0
+                };
+                let ranged_reach = if e.ranged > 0
+                    && e.range + 1 > distance
+                    && self.ranged_unit_clear(e, e.pos, pos)
+                {
+                    e.range
+                } else {
+                    0
+                };
+                let reach = melee_reach.max(ranged_reach);
+                let remaining = (reach + 1 - distance).max(0);
+                if remaining > 0 {
+                    grid[i].0 += e_power;
+                    grid[i].1 += remaining;
+                }
+            });
+        }
+        grid
+    }
+
+    fn compute_enemy_exposure_key(&self, pos: Hex) -> (i32, i32) {
         self.ctx
             .threat_units
             .iter()
@@ -784,7 +919,7 @@ impl Planner<'_> {
                     0
                 };
                 let reach = melee_reach.max(ranged_reach);
-                let remaining = (reach + 1 - e.pos.distance(pos)).max(0);
+                let remaining = (reach + 1 - distance).max(0);
                 if remaining > 0 {
                     (power + threat_power(self.view(), e), depth + remaining)
                 } else {
@@ -795,19 +930,27 @@ impl Planner<'_> {
 
     /// Potential fire at an arrival, without assuming another unit will absorb the shot.
     pub(crate) fn city_damage_at(&self, u: &UnitView, pos: Hex) -> i32 {
+        if !u.military {
+            return 0;
+        }
         self.ctx
             .enemy_cities
             .iter()
-            .filter_map(|c| forecast_city_strike(self.view(), c, u, pos))
+            .filter(|c| (1..=2).contains(&c.pos.distance(pos)) && legatum_core::city_fires(c))
+            .filter_map(|c| forecast_city_strike_quiet(self.view(), c, u, pos))
             .map(|s| s.expected_damage(u.hp))
             .sum()
     }
 
     pub(crate) fn max_city_damage_at(&self, u: &UnitView, pos: Hex) -> i32 {
+        if !u.military {
+            return 0;
+        }
         self.ctx
             .enemy_cities
             .iter()
-            .filter_map(|c| forecast_city_strike(self.view(), c, u, pos))
+            .filter(|c| (1..=2).contains(&c.pos.distance(pos)) && legatum_core::city_fires(c))
+            .filter_map(|c| forecast_city_strike_quiet(self.view(), c, u, pos))
             .map(|s| s.damage_at_roll(combat::ROLL_MAX))
             .sum()
     }
@@ -817,12 +960,12 @@ impl Planner<'_> {
     pub(crate) fn safe_scout_tile(&self, u: &UnitView, pos: Hex) -> bool {
         self.enemy_exposure_key(pos).0 == 0
             && self.outside_remembered_reach(pos)
-            && self.max_city_damage_at(u, pos) < u.hp
             && self
                 .ctx
                 .enemy_cities
                 .iter()
                 .all(|c| !legatum_core::city_fires(c) || pos.distance(c.pos) >= 2)
+            && self.max_city_damage_at(u, pos) < u.hp
     }
 
     /// Damage before this turn's movement. All cities choose from the same snapshot.
@@ -831,7 +974,7 @@ impl Planner<'_> {
             .enemy_cities
             .iter()
             .filter(|c| city_strike_target(self.view(), c) == Some(u.id))
-            .filter_map(|c| forecast_city_strike(self.view(), c, u, u.pos))
+            .filter_map(|c| forecast_city_strike_quiet(self.view(), c, u, u.pos))
             .map(|s| s.expected_damage(u.hp))
             .sum()
     }
@@ -854,7 +997,7 @@ impl Planner<'_> {
                     forecast_shot.is_none_or(|s| s.city != c.id)
                         && city_strike_target(self.view(), c) == Some(u.id)
                 })
-                .filter_map(|c| forecast_city_strike(self.view(), c, u, u.pos))
+                .filter_map(|c| forecast_city_strike_quiet(self.view(), c, u, u.pos))
                 .map(|s| s.expected_damage(u.hp))
                 .sum::<i32>()
     }
@@ -866,17 +1009,35 @@ impl Planner<'_> {
     }
 
     pub(crate) fn known_path_this_turn(&self, u: &UnitView, to: Hex) -> Option<Vec<Hex>> {
-        if u.pos.distance(to) > u.max_moves.max(1) {
+        let dist = u.pos.distance(to);
+        if dist > u.max_moves.max(1) {
             return None;
         }
+        if dist == 0 {
+            return Some(Vec::new());
+        }
+        let view = self.view();
+        if dist == 1 {
+            view.index(u.pos)?;
+            let goal_idx = view.index(to)?;
+            let cost = self.ctx.move_cost_at(goal_idx)?;
+            if (u.military && self.mil_dest.contains(&to)) || self.friendly_blocks(u, to) {
+                return None;
+            }
+            return can_step(u.max_moves, u.max_moves, cost).then(|| vec![to]);
+        }
+        let goal_idx = view.index(to)?;
+        let map = self.movement_map();
         // Only the shape is needed: the cost closure supplies fogged terrain/occupancy.
-        // find_path reads only the map's geometry.
-        let path = find_path(self.movement_map(), u.pos, to, |h| {
-            let i = self.view().index(h)?;
-            self.ctx.move_cost(h).filter(|_| {
-                !(u.military && self.mil_dest.contains(&h))
-                    && !self.friendly_blocks(u, h)
-                    && (h == to || !self.ctx.hostile_at[i])
+        // find_path_by_index_within reads only the map's geometry.
+        let path = find_path_by_index_within(map, u.pos, to, u.max_moves, |_, bi| {
+            self.ctx.move_cost_at(bi).filter(|_| {
+                (bi == goal_idx || !self.ctx.hostile_at[bi])
+                    && if u.military {
+                        !self.ctx.friendly_military_at[bi] && !self.mil_dest.contains_index(bi)
+                    } else {
+                        !self.friendly_blocks(u, map.hex_at(bi))
+                    }
             })
         })?;
         // Resolution replenishes moves before orders; moves_left describes last turn.
@@ -893,13 +1054,31 @@ impl Planner<'_> {
 
     /// A friendly garrison is a legal destination for a supporter during an assault.
     pub(crate) fn support_path_this_turn(&self, u: &UnitView, to: Hex) -> Option<Vec<Hex>> {
-        if u.pos.distance(to) > u.max_moves.max(1) {
+        let dist = u.pos.distance(to);
+        if dist > u.max_moves.max(1) {
             return None;
         }
-        let path = find_path(self.movement_map(), u.pos, to, |h| {
-            let i = self.view().index(h)?;
-            self.ctx.move_cost(h).filter(|_| {
-                (h == to || !self.friendly_blocks(u, h)) && (h == to || !self.ctx.hostile_at[i])
+        if dist == 0 {
+            return Some(Vec::new());
+        }
+        let view = self.view();
+        if dist == 1 {
+            view.index(u.pos)?;
+            let goal_idx = view.index(to)?;
+            let cost = self.ctx.move_cost_at(goal_idx)?;
+            return can_step(u.max_moves, u.max_moves, cost).then(|| vec![to]);
+        }
+        let goal_idx = view.index(to)?;
+        let map = self.movement_map();
+        let path = find_path_by_index_within(map, u.pos, to, u.max_moves, |_, bi| {
+            self.ctx.move_cost_at(bi).filter(|_| {
+                bi == goal_idx
+                    || (!self.ctx.hostile_at[bi]
+                        && if u.military {
+                            !self.ctx.friendly_military_at[bi]
+                        } else {
+                            !self.friendly_blocks(u, map.hex_at(bi))
+                        })
             })
         })?;
         let mut moves = u.max_moves;
@@ -954,8 +1133,7 @@ impl Planner<'_> {
         let current = self.unit_exposure_key(u, u.pos);
         let mut spots: Vec<_> = u
             .pos
-            .within(u.max_moves.max(1))
-            .into_iter()
+            .within_iter(u.max_moves.max(1))
             .filter(|h| {
                 *h != u.pos
                     && self.ctx.reachable(u.pos, *h)
@@ -1003,14 +1181,10 @@ impl Planner<'_> {
     }
 
     /// Recovery HP threshold for a specific unit: promoted units pull back to heal
-    /// earlier when `veteran_value_percent > 0` (except Sparta melee under `SpartaKillHeal`,
-    /// which heals only by kills and captures).
+    /// earlier when `veteran_value_percent > 0`.
     pub(crate) fn recover_hp_for(&self, u: &UnitView) -> i32 {
         let base = self.decisions.recover_hp;
-        let sparta_kill_heal_melee = self.faction == legatum_core::Faction::Sparta
-            && self.rule_on(legatum_core::experiments::FactionRule::SpartaKillHeal)
-            && data::unit_class(u.kind) == Some(legatum_core::UnitClass::Melee);
-        if self.decisions.veteran_value_percent > 0 && u.level > 0 && !sparta_kill_heal_melee {
+        if self.decisions.veteran_value_percent > 0 && u.level > 0 {
             let vet_bonus =
                 (i32::from(u.level) * self.decisions.veteran_value_percent.max(0) / 7).min(20);
             (base + vet_bonus).min(85).max(base)
@@ -1522,7 +1696,8 @@ mod bombardment_tests {
         );
         // Promoted unit pulls back to recover at a higher HP threshold than base recover_hp (60).
         assert_eq!(p.recover_hp_for(vet), 70);
-        // Sparta melee under SpartaKillHeal must NOT raise passive rest recovery threshold.
+        // Rules 165 (#2303): without unit-kill healing, Spartan melee veterans raise their
+        // passive recovery threshold like other factions.
         let mut p_sparta = Planner::new(
             &view,
             Knobs::for_faction(Faction::Sparta),
@@ -1531,7 +1706,10 @@ mod bombardment_tests {
         );
         p_sparta.decisions.unit_preservation = 135;
         p_sparta.decisions.veteran_value_percent = 35;
-        assert_eq!(p_sparta.recover_hp_for(vet), p_sparta.decisions.recover_hp);
+        assert_eq!(
+            p_sparta.recover_hp_for(vet),
+            (p_sparta.decisions.recover_hp + 10).min(85)
+        );
 
         // With preservation=135 & veteran_value_percent=35, a wounded veteran rejects an even
         // duel that symmetric/promotion-blind scoring (100 / 0) accepts.

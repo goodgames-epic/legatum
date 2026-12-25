@@ -496,7 +496,7 @@ describe('feature discovery', () => {
     expect(repairAdvice?.why).toContain('Repair the pillaged Mine');
   });
 
-  it('points at Join the coalition when a rival pulls 3 VP ahead and others already fight it, once', async () => {
+  it('points at Declare War and join when a rival pulls 3 VP ahead and others already fight it, once', async () => {
     const { ctx, view } = await fixture();
     const others = [...new Set(view.players.map((p) => p.team))].filter((t) => t !== view.team);
     const [leader, enemy] = others;
@@ -512,7 +512,7 @@ describe('feature discovery', () => {
       { order: { type: 'DeclareWar', against: leader }, effective_turn: view.turn, cost: 0 },
       { order: { type: 'ProposeTreaty', to: enemy, kind: 'Alliance' }, effective_turn: view.turn + 1, cost: 0, upkeep: 1 },
     ] as typeof view.diplomacy.actions;
-    // Only while the strip's button reads Join the coalition: with no pact open to you it declares War instead.
+    // Only while the strip's button reads Declare War and join: with no pact open to you it reads Declare War and offer an Alliance instead.
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
     const pact = { target: leader, members: [enemy], strength: 0, target_strength: 900, launch_percent: 100 };
     view.diplomacy.pact = { ...pact, members: [enemy, view.team] };
@@ -522,7 +522,7 @@ describe('feature discovery', () => {
     view.diplomacy.pact = pact;
     const advice = discoverySuggestion(ctx, seen, [], {});
     expect(advice).toMatchObject({ id: 'coalition', acknowledge: true, steps: [{ target: { kind: 'control', name: 'coalition' } }] });
-    expect(advice!.steps[0].instruction).toBe('Click Join the coalition under their row in the Victory race.');
+    expect(advice!.steps[0].instruction).toBe('Click Declare War and join under their row in the Victory race.');
     // Not when the lead is under 3 VP, nor once seen, nor once joined.
     view.standings = view.standings.map((x) => ({ ...x, vp: x.team === leader ? 4 : 2 }));
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
@@ -530,7 +530,7 @@ describe('feature discovery', () => {
     expect(discoverySuggestion(ctx, [...seen, 'coalition'], [], {})?.id).not.toBe('coalition');
     const joined: Order[] = [{ type: 'DeclareWar', against: leader }, { type: 'ProposeTreaty', to: enemy, kind: 'Alliance' } as Order];
     expect(discoveriesUsed(joined)).toContain('coalition');
-    // Not when every ally already has an order from you: the button then reads Declare War, not Join the coalition.
+    // Not when every ally already has an order from you: the button then reads Declare War, not Declare War and join.
     ctx.orders = [{ type: 'ProposeTreaty', to: enemy, kind: 'Alliance', gold: 7 } as Order];
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('coalition');
     // Nor once War on them is queued (the strip then shows the queued War, not the button).
@@ -582,6 +582,11 @@ describe('feature discovery', () => {
     expect(advice!.steps[0].instruction).toContain('leader ribbon');
     expect(advice!.why).toContain('offer Peace or an Alliance');
     expect(advice!.why).toContain('declare War');
+    // A plural people takes "the" (#2883).
+    const { faction } = rival;
+    rival.faction = 'Celts';
+    expect(discoverySuggestion(ctx, seen, [], {})!.title).toMatch(/^Talk to the Celts/);
+    rival.faction = faction;
 
     // Deals toggle controls whether Gold / Open Borders trading is promised.
     view.diplomacy.deals = true;
@@ -740,8 +745,7 @@ describe('feature discovery', () => {
       ],
     });
     expect(advice!.why).toContain('Open Borders');
-    expect(advice!.why).toContain('Gold a turn');
-    expect(advice!.why).toContain('What would it take?');
+    expect(advice!.why).toContain('If you can pay their price, What would it take? fills it in.');
     expect(advice!.steps[0].instruction).toContain('leader ribbon');
     expect(advice!.steps[0].instruction).toContain('Make a deal');
     expect(advice!.why).not.toContain('Offer Peace');
@@ -759,7 +763,7 @@ describe('feature discovery', () => {
     expect(peaceAdvice!.id).toBe('deals');
     expect(peaceAdvice!.steps).toHaveLength(1);
     expect(peaceAdvice!.why).toContain('Offer Peace');
-    expect(peaceAdvice!.why).toContain('What would it take?');
+    expect(peaceAdvice!.why).toContain('If you can pay their price, What would it take? fills it in.');
     const peaceTouchAdvice = discoverySuggestion({ ...ctx, view: peaceOnlyView, touch: true, canSuggestDeal: true }, afterDiplomacy, [], {});
     expect(peaceTouchAdvice!.steps[0].instruction).toContain('Tap');
     expect(peaceTouchAdvice!.steps[0].instruction).toContain('Make a deal');
@@ -911,7 +915,7 @@ describe('feature discovery', () => {
         { target: { kind: 'control', name: 'egyptGrow' } },
       ],
     });
-    expect(unselected!.why).toBe("Your Egyptian cities don't grow while building. Switch a city to Grow when you want more population and tiles.");
+    expect(unselected!.why).toBe("An Egyptian city puts its surplus Food into what it builds. Switch it to Grow when you want more population and tiles.");
     expect(discoverySuggestion({ ...ctx, selection: { kind: 'city', id: city.id } }, seen, [], {})).toMatchObject({
       id: 'egyptGrow',
       current: 1,
@@ -936,6 +940,8 @@ describe('feature discovery', () => {
     view.actions = { ...view.actions, tomb: { working: true, turns: 1, target: 15, site: city.id, tomb: null, blocker: null } };
     expect(discoverySuggestion(ctx, seen, [], {})?.id).not.toBe('egyptGrow');
     view.actions = { ...view.actions, tomb: undefined };
+    // Ordered this turn, the tomb takes the Food at the turn's end.
+    expect(discoverySuggestion({ ...ctx, orders: [{ type: 'Action', action: { action: 'Tomb', build: true } }] }, seen, [], {})?.id).not.toBe('egyptGrow');
 
     // Priority: mandatory decisions still override egyptGrow.
     const previousActions = view.actions;

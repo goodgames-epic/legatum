@@ -23,7 +23,6 @@ pub enum BrainKind {
     Scripted,
     Random,
     Proxy,
-    ProxyV2,
 }
 
 impl BrainKind {
@@ -31,9 +30,17 @@ impl BrainKind {
         match self {
             BrainKind::Scripted => "scripted",
             BrainKind::Random => "random",
-            BrainKind::Proxy | BrainKind::ProxyV2 => "proxy",
+            BrainKind::Proxy => "proxy",
         }
     }
+}
+
+/// The Hard AI that players face: a scripted Hard with the look-ahead search on top.
+fn shipped_hard(base: ScriptedBrain) -> Box<dyn Brain> {
+    Box::new(legatum_ai::search::SearchBrain::new(
+        base,
+        legatum_ai::search::SearchConfig::experimental_full(),
+    ))
 }
 
 /// Scripted seats play the scripted brain at their difficulty. Hard v2 (league-tuned openings,
@@ -52,9 +59,11 @@ pub fn make_brain(kind: BrainKind, state: &GameState, player: PlayerId) -> Box<d
                     legatum_ai::hard_v2::brain(faction, seed, player)
                 }
                 // Training (`search`) keeps plain Hard here; its battle study runs beside the brain.
-                AiDifficulty::Hard if !training => Box::new(legatum_ai::search::SearchBrain::new(
-                    ScriptedBrain::with_difficulty(faction, seed, player, AiDifficulty::Hard),
-                    legatum_ai::search::SearchConfig::experimental_full(),
+                AiDifficulty::Hard if !training => shipped_hard(ScriptedBrain::with_difficulty(
+                    faction,
+                    seed,
+                    player,
+                    AiDifficulty::Hard,
                 )),
                 difficulty => Box::new(ScriptedBrain::with_difficulty(
                     faction, seed, player, difficulty,
@@ -64,13 +73,34 @@ pub fn make_brain(kind: BrainKind, state: &GameState, player: PlayerId) -> Box<d
         #[cfg(not(target_arch = "wasm32"))]
         BrainKind::Random => Box::new(legatum_ai::RandomBrain::new(seed, player)),
         #[cfg(not(target_arch = "wasm32"))]
-        BrainKind::Proxy => Box::new(legatum_ai::ProxyBrain),
-        #[cfg(not(target_arch = "wasm32"))]
-        BrainKind::ProxyV2 => Box::new(legatum_ai::ProxyV2Brain),
+        BrainKind::Proxy => Box::new(legatum_ai::HumanPlaybookV7Brain::default()),
         #[cfg(target_arch = "wasm32")]
-        BrainKind::Random | BrainKind::Proxy | BrainKind::ProxyV2 => {
+        BrainKind::Random | BrainKind::Proxy => {
             unreachable!("non-scripted AI brains are native-only")
         }
+    }
+}
+
+/// The brain `make_brain` gives a scripted seat, with tuned parameters (`--ai-params`) as its
+/// base: an empty file changes nothing (Hard v2 setups aside: a params seat never plays it).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn make_tuned_brain(
+    state: &GameState,
+    player: PlayerId,
+    params: &legatum_ai::AiParams,
+) -> Box<dyn Brain> {
+    let setup = &state.setup.players[player.0 as usize];
+    let base = ScriptedBrain::with_params(
+        state.player(player).faction,
+        brain_seed(state.setup.seed, player),
+        player,
+        setup.difficulty,
+        params,
+    );
+    if setup.difficulty == AiDifficulty::Hard && !setup.search {
+        shipped_hard(base)
+    } else {
+        Box::new(base)
     }
 }
 
@@ -130,6 +160,13 @@ pub struct Session {
     /// Online: the Hard brain playing a human seat while its player is away (`stand_in_orders`).
     /// Never saved; the seat stays human in the setup and the save.
     stand_ins: BTreeMap<PlayerId, legatum_ai::ScriptedBrain>,
+}
+
+/// A session's state and AI memory, sent to another thread to plan the turn (`Session::plan_source`).
+pub struct PlanSource {
+    state: GameState,
+    memories: BTreeMap<PlayerId, legatum_ai::OpponentMemory>,
+    kinds: BTreeMap<PlayerId, BrainKind>,
 }
 
 /// War and treaties stay with the absent player, who would come back bound by them: the
@@ -322,6 +359,81 @@ impl Session {
             self.planned = Some((turn, orders));
         }
         left
+    }
+
+    /// What a planner needs to plan this turn's AI orders on another thread: the state and each
+    /// brain's saved memory, the same two things a save gives `from_save_json` (no JSON, no archive).
+    pub fn plan_source(&self) -> PlanSource {
+        PlanSource {
+            state: self.state.clone(),
+            memories: self
+                .brains
+                .iter()
+                .filter_map(|(id, (_, brain))| brain.opponent_memory().map(|m| (*id, m)))
+                .collect(),
+            kinds: self
+                .brains
+                .iter()
+                .map(|(id, (kind, _))| (*id, *kind))
+                .collect(),
+        }
+    }
+
+    /// A session with every AI seat planned for the turn of `source`, for `adopt_planned`.
+    pub fn planned_from(source: PlanSource) -> Session {
+        let kinds = source.kinds;
+        let mut session = Self::from_state(source.state, |id| {
+            kinds.get(&id).copied().unwrap_or(BrainKind::Scripted)
+        });
+        session.history = None;
+        for (id, memory) in source.memories {
+            if let Some((_, brain)) = session.brains.get_mut(&id) {
+                brain.restore_opponent_memory(memory);
+            }
+        }
+        session.plan_all_seats();
+        session
+    }
+
+    /// Take this turn's AI orders, and the brains that planned them, from `planner`: a session
+    /// rebuilt from this one's state and brain memory (`planned_from`, or a save loaded with
+    /// `from_save_json`) whose seats are all planned. A
+    /// reloaded brain plans what the original would and ends with the same memory
+    /// (`scripted_opponent_memory_survives_every_turn_save_load_and_assessment_cadence`), so the
+    /// game played is the one End Turn would have played. Refused (false, nothing changed) if the
+    /// planner is not on this exact state, if this turn is already planned here, or in training.
+    pub fn adopt_planned(&mut self, mut planner: Session) -> bool {
+        let turn = self.state.turn;
+        let Some((t, orders)) = planner.pending.take() else {
+            return false;
+        };
+        if t != turn
+            || self.has_training()
+            || !self.stand_ins.is_empty()
+            || self.pending.as_ref().is_some_and(|(t, _)| *t == turn)
+            || planner.brains.len() != self.brains.len()
+            || planner
+                .brains
+                .iter()
+                .zip(&self.brains)
+                .any(|((a, (ka, _)), (b, (kb, _)))| a != b || ka != kb)
+            || planner.state != self.state
+        {
+            return false;
+        }
+        self.brains = planner.brains;
+        self.view_caches = planner.view_caches;
+        self.pending = Some((turn, orders));
+        self.planned = None;
+        true
+    }
+
+    /// Plan every alive AI seat's orders for this turn now, all at once (End Turn's planning),
+    /// keeping them for `take_ai_orders` or `adopt_planned`.
+    pub fn plan_all_seats(&mut self) {
+        if !self.state.finished {
+            self.pending_ai_orders_mut();
+        }
     }
 
     /// Hard's orders this turn for every training seat: what the battle search starts from.
@@ -1068,6 +1180,45 @@ mod tests {
             ahead.step(&got);
             assert_eq!(ahead.state_hash(), plain.state_hash(), "turn {turn}");
         }
+    }
+
+    #[test]
+    fn adopting_a_turn_planned_from_the_save_plays_the_same_game() {
+        fn sendable<T: Send>(_: &T) {}
+        let mut plain = scripted_game(7_100_022, 0);
+        // Loaded from the same save, so the archive's game id and start time match too.
+        let mut adopted =
+            Session::from_save_json(&plain.save_json(), |_| BrainKind::Scripted).unwrap();
+        for turn in 0..12 {
+            // Odd turns plan from a save, even turns from the state and memory handed over.
+            let planner = if turn % 2 == 1 {
+                let mut planner =
+                    Session::from_save_json(&adopted.save_json(), |_| BrainKind::Scripted).unwrap();
+                planner.plan_all_seats();
+                planner
+            } else {
+                let source = adopted.plan_source();
+                sendable(&source);
+                std::thread::spawn(move || Session::planned_from(source))
+                    .join()
+                    .unwrap()
+            };
+            sendable(&planner);
+            assert!(adopted.adopt_planned(planner), "turn {turn}");
+            let want = plain.ai_orders();
+            let got = adopted.take_ai_orders();
+            assert_eq!(got, want, "turn {turn}");
+            plain.step(&want);
+            adopted.step(&got);
+            assert_eq!(adopted.save_json(), plain.save_json(), "turn {turn}");
+        }
+        // A plan from another state is refused.
+        let mut stale =
+            Session::from_save_json(&plain.save_json(), |_| BrainKind::Scripted).unwrap();
+        stale.plan_all_seats();
+        let orders = plain.ai_orders();
+        plain.step(&orders);
+        assert!(!plain.adopt_planned(stale));
     }
 
     #[test]

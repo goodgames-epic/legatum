@@ -16,6 +16,7 @@ import { installSound } from './feel';
 import { installDisplay } from './platform/display';
 import { installPageZoomGuard } from './platform/pageZoom';
 import { setMusicForView } from './feel/sound';
+import { startArtClock } from './map/artWait';
 import { terrainSpritesReady } from './map/terrainVariant';
 import { loadWasmModule, wasmAvailable } from './wasmClient';
 import { CrashCard, RootErrorBoundary, installGlobalErrorHandlers } from './ui/CrashScreen';
@@ -45,7 +46,7 @@ useGame.subscribe((state) => {
   setMusicForView(view, (view && state.meetingPeople) || people, me?.era ?? 1);
 });
 
-// The terrain art (organic S2; `?terrain=current` skips it) must be decoded before the first map chunk is baked.
+// The terrain art (organic S2) must be decoded before the first map chunk is baked.
 // It is several megabytes, so it loads behind the title screen: React mounts once the engine is ready, and the
 // screens that paint terrain (setup backdrops, the game) wait for it (App.tsx).
 // Until React mounts, index.html's static loading plate fills #root. An engine that is in the build but
@@ -62,6 +63,7 @@ void loadWasmModule().then(() => setBootPhase('engine'), (error: unknown) => {
   console.error('Legatum: the game engine did not load', error);
   engineFailure = error ?? new Error('The game engine did not load');
 }).then(() => {
+  startArtClock();
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       {engineFailure ? (

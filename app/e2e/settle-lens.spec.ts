@@ -1,8 +1,8 @@
 // The Settle lens shows every legal city site on an absolute five-band scale (user, 2026-10-11, playtest 8.8.1),
 // with the relative top-three markers on top. The busy art-review map (eight empires, borders, fog, wonders and
 // resources) is the stage; the real WASM core scores it. Shots: SETTLE_SHOTS=<dir>, default test-results/settle-lens.
-import { test as base, expect, type Page } from '@playwright/test';
-import { createServer } from 'vite';
+import type { Page } from '@playwright/test';
+import { expect, test } from './devServer';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { useGame } from '../src/store';
@@ -17,19 +17,6 @@ type Tile = { index: number; band?: string; rank?: number };
 type MapWindow = Window & { legatum: typeof useGame; legatumMap: { camera: { zoom: number }; redraw(): void; lensTiles: Tile[]; toScreen(h: { q: number; r: number }): { x: number; y: number } } };
 const out = process.env.SETTLE_SHOTS ? path.resolve(process.env.SETTLE_SHOTS) : path.resolve('test-results/settle-lens');
 const BANDS = ['Poor', 'Fair', 'Good', 'Great', 'Exceptional'];
-
-const test = base.extend<{}, { devURL: string }>({
-  devURL: [async ({}, use) => {
-    const server = await createServer({ server: { host: '127.0.0.1', port: 0, strictPort: false } });
-    await server.listen();
-    try {
-      const address = server.httpServer!.address();
-      if (!address || typeof address === 'string') throw new Error('Vite did not bind');
-      await use(`http://127.0.0.1:${address.port}`);
-    } finally { await server.close(); }
-  }, { scope: 'worker' }],
-  baseURL: async ({ devURL }, use) => { await use(devURL); },
-});
 
 const { rich, indiaThreeHexSite, ...setup } = settleLensFixture();
 
@@ -78,6 +65,15 @@ async function shot(page: Page, size: string, name: string) {
   await mkdir(`${out}/${size}`, { recursive: true });
   await page.screenshot({ path: `${out}/${size}/${name}.png`, animations: 'disabled' });
 }
+/** The legend says "Hover a tile for why": the answer must not open underneath it. */
+const expectClearOfLegend = async (page: Page) => {
+  const card = (await page.locator('.settlement-card').boundingBox())!;
+  for (const [selector, name] of [['.lens-legend', 'legend'], ['.panel.minimap', 'minimap']]) {
+    const b = (await page.locator(selector).boundingBox())!;
+    expect(card.x + card.width <= b.x || card.x >= b.x + b.width
+      || card.y + card.height <= b.y || card.y >= b.y + b.height, `the site card is clear of the ${name}`).toBe(true);
+  }
+};
 const hoverHex = async (page: Page, hex: { q: number; r: number }) => {
   const at = await page.evaluate((hex) => {
     const map = document.querySelector('[data-game-map]')!;
@@ -162,6 +158,7 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
       const box = await card.boundingBox();
       expect(box!.x).toBeGreaterThanOrEqual(0); expect(box!.x + box!.width).toBeLessThanOrEqual(width);
       expect(box!.y).toBeGreaterThanOrEqual(0); expect(box!.y + box!.height).toBeLessThanOrEqual(height);
+      await expectClearOfLegend(page);
       await mkdir(`${out}/${size}`, { recursive: true });
       await page.screenshot({ path: `${out}/${size}/02-hover-site.png` });
       // The staged rich site: the top band, a wonder and strategic resources, in plain numbers.
@@ -171,6 +168,7 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) {
       await expect(card).toContainText(/^Exceptional spot for a city( \(unconfirmed\))?: /);
       await expect(card).toContainText(/Uluru 1 tile away: the city that owns it gets \+25% /);
       await expect(card).toContainText(/Mount Fuji 2 tiles away: the city that owns it gets \+25% /);
+      await expectClearOfLegend(page);
       await page.screenshot({ path: `${out}/${size}/02b-hover-exceptional.png` });
       // The click-through keeps the same plain lead and puts every weight and point behind a Details toggle.
       await showMapOptions(page);
@@ -281,6 +279,10 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) for (const ad
     // Opening Details scrolls the explanation inside the card; the action stays put and in view.
     await inspector.locator('.settlement-breakdown summary').click();
     await expect(inspector).toContainText('Site quality:');
+    await expect.poll(() => inspector.locator('.settlement-score').evaluate((el) => {
+      const foot = document.querySelector('.settle-preview')!.getBoundingClientRect(), r = el.getBoundingClientRect();
+      return r.top >= el.closest('.map-touch-card')!.getBoundingClientRect().top && r.bottom <= foot.top;
+    }), { message: 'the first line of Details shows as soon as it opens' }).toBe(true);
     await expect(preview).toBeInViewport({ ratio: 1 });
     const pinned = await preview.evaluate((b) => {
       const r = b.getBoundingClientRect(), x = r.left + r.width / 2, foot = b.parentElement!;
@@ -293,6 +295,35 @@ for (const [width, height] of [[1000, 600], [1440, 900]] as const) for (const ad
   });
 });
 
+// A touch tablet has no room beside most tiles, so the card takes the centre slot or a clear band (#2462).
+test.describe('site inspector on a 1024x768 touch tablet', () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+  test('Best spot, #2 and #3 each open a card clear of their own tile', async ({ page }) => {
+    const away = settlerAwayFixture();
+    await open(page, false, away.fixture);
+    await frameSettler(page, 1, { id: away.settler!, at: away.settlerAt });
+    for (const [rank, name] of [[1, 'Inspect best spot'], [2, 'Inspect recommended site 2'], [3, 'Inspect recommended site 3']] as const) {
+      await showMapOptions(page);
+      await page.getByRole('button', { name, exact: true }).click();
+      await expect(page.getByLabel('Settlement suitability').last().locator('[data-settle-band]')).toBeVisible();
+      await page.waitForTimeout(600);
+      const at = await page.evaluate((rank) => {
+        const w = window as unknown as MapWindow;
+        const tile = w.legatumMap.lensTiles.find((t) => t.rank === rank)!;
+        const width = w.legatum.getState().views![0].width;
+        const col = tile.index % width, row = Math.floor(tile.index / width);
+        const map = document.querySelector('[data-game-map]')!.getBoundingClientRect(), p = w.legatumMap.toScreen({ q: col - (row - (row & 1)) / 2, r: row });
+        const card = document.querySelector('.map-touch-card')!.getBoundingClientRect();
+        const x = map.left + p.x, y = map.top + p.y;
+        return { over: x > card.left && x < card.right && y > card.top && y < card.bottom, height: Math.round(card.height) };
+      }, rank);
+      expect(at.over, `the site card leaves tile ${name} in view`).toBe(false);
+      expect(at.height, 'the site card is tall enough to read').toBeGreaterThanOrEqual(160);
+      await shot(page, '1024x768-touch', `07-inspect-rank-${rank}`);
+    }
+  });
+});
+
 // Phone: the Settle legend sits above the lens chip at the foot of the map, where the site card opens too.
 test.describe('site inspector on a 390x844 phone (#1541)', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -300,8 +331,9 @@ test.describe('site inspector on a 390x844 phone (#1541)', () => {
     const away = settlerAwayFixture();
     await open(page, false, away.fixture);
     await frameSettler(page, 1, { id: away.settler!, at: away.settlerAt });
-    await expect(page.locator('.settle-persistent-legend')).toBeVisible();
-    // The phone shell hides the map tools under the Settler's tray (one bottom surface): put the tray away first.
+    // The phone shell hides the map tools, the Settle key with them, under the Settler's tray (one bottom surface): put
+    // the tray away first.
+    await expect(page.locator('.settle-persistent-legend')).toBeHidden();
     await page.evaluate(() => (window as unknown as MapWindow).legatum.getState().select(null));
     await showMapOptions(page);
     await page.getByRole('radio', { name: 'Settle', exact: true }).click();
@@ -309,9 +341,11 @@ test.describe('site inspector on a 390x844 phone (#1541)', () => {
     await page.getByRole('button', { name: 'Inspect best spot', exact: true }).click();
     const inspector = page.getByLabel('Settlement suitability').last();
     await expect(inspector.locator('[data-settle-band]')).toBeVisible();
-    // With no Settler selected the card's action selects one here instead of previewing its move.
-    const preview = page.locator('.map-touch-card').getByRole('button', { name: /^(Preview move to this site|Select here)/i });
-    await expect(preview).toBeInViewport({ ratio: 1 });
+    // The whole card is on screen. No Settler is in hand and nobody stands on the site, so it offers no move to preview
+    // and nothing to select: it is there to be read, then closed.
+    const card = page.locator('.map-touch-card');
+    await expect(card).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole('button')).toHaveText(['Close']);
     // The closed Lens chip and the Settle legend share the card's place at the foot of the map: none of the
     // card is under them, so what a finger hits anywhere on it is the card itself.
     await expect.poll(() => inspector.evaluate((el) => {
@@ -335,16 +369,20 @@ test.describe('site inspector on a 390x844 phone (#1541)', () => {
 // Phone: the always-shown Settle key is its own slip, readable over dark forest and grassland (#1629).
 for (const [width, height] of [[390, 844], [375, 667]] as const) test.describe(`Settle key on a ${width}x${height} phone (#1629)`, () => {
   test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
-  test('the Settle key sits on a slip with the selected Settler', async ({ page }) => {
+  test('the Settle key sits on a slip of its own, and steps aside for the selected Settler\'s tray', async ({ page }) => {
     await open(page);
     await frameSettler(page, 1);
     const legend = page.locator('.settle-persistent-legend');
-    if (height >= 700) {
-      await expect(legend).toBeVisible();
-      const look = await legend.evaluate((el) => { const s = getComputedStyle(el); return { bg: s.backgroundColor, border: s.borderTopStyle }; });
-      expect(look.bg, 'the key has a background of its own').not.toMatch(/^rgba\(0, 0, 0, 0\)$|^transparent$/);
-      expect(look.border).not.toBe('none');
-    }
+    // One bottom surface: the Settler's tray hides the map tools and the key with them (mobile/shell/shared.css).
+    await expect(page.locator('.m-tray')).toBeVisible();
+    await expect(legend).toBeHidden();
+    await page.evaluate(() => (window as unknown as MapWindow).legatum.getState().select(null));
+    await showMapOptions(page);
+    await page.getByRole('radio', { name: 'Settle', exact: true }).click();
+    await expect(legend).toBeInViewport({ ratio: 1 });
+    const look = await legend.evaluate((el) => { const s = getComputedStyle(el); return { bg: s.backgroundColor, border: s.borderTopStyle }; });
+    expect(look.bg, 'the key has a background of its own').not.toMatch(/^rgba\(0, 0, 0, 0\)$|^transparent$/);
+    expect(look.border).not.toBe('none');
     await shot(page, `${width}x${height}`, '07-phone-settle-key');
   });
 });

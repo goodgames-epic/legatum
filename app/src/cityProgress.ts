@@ -5,7 +5,7 @@ import { itemName, projectPercent, sameItem, TERRAIN_NAME, terrainYieldsFor, WOR
 import { bearing } from './empires';
 import { distance, tileIndex } from './hex';
 import { nileYields } from './resources';
-import type { CityDetail, CityView, Faction, Hex, PlayerView, ProductionItem, ProductionStall, Terrain, Yields } from './types';
+import type { CityDetail, CityView, CityYields, Faction, Hex, PlayerView, ProductionItem, ProductionStall, Terrain, Yields } from './types';
 
 type GrowthState = 'growing' | 'starving' | 'stagnant' | 'shortage' | 'resisting';
 
@@ -25,8 +25,8 @@ function unlocksAt(d: CityDetail, population: number): ProductionItem[] {
 }
 
 /**
- * `preview` lets the city panel pass its forecast for a not-yet-submitted build (which changes
- * the worked tiles); otherwise the core's `turns_to_grow` and `turns_to_starve` are used.
+ * `preview` lets the city panel pass its forecast once this turn's orders apply (a chosen build
+ * changes the worked tiles, a Raze pauses growth); otherwise the core's `turns_to_grow` and `turns_to_starve` are used.
  */
 export function growthProgress(city: CityView, preview?: { turnsToGrow: number | null; surplus: number; razing?: boolean }): GrowthProgress | null {
   const d = city.detail;
@@ -54,6 +54,12 @@ export function growthProgress(city: CityView, preview?: { turnsToGrow: number |
   };
 }
 
+const foodTakenOn = (y: CityYields, label: string): number => -(y.sources.find((s) => s.label.startsWith(label))?.yields.food ?? 0);
+/** The surplus Food an Egyptian city's build takes this turn (core `economy::nile`), 0 when none. */
+export const nileBuildFood = (y: CityYields): number => foodTakenOn(y, 'The Nile: surplus Food builds');
+/** The surplus Food the Royal Tomb takes from a city with nothing in production, or on Grow; a build's is on the Nile's line. */
+export const tombFood = (y: CityYields): number => foodTakenOn(y, 'The Royal Tomb:');
+
 export interface ClaimSummary {
   tile: Hex;
   /** Worked by the claiming city as soon as it is claimed. */
@@ -78,6 +84,12 @@ const YIELD_NAMES: [keyof Yields, string][] = [['food', 'Food'], ['production', 
 export function yieldsText(y: Yields): string {
   const parts = YIELD_NAMES.filter(([k]) => y[k] !== 0).map(([k, name]) => `${y[k] > 0 ? '+' : ''}${y[k]} ${name}`);
   return parts.length ? parts.join(', ') : 'no yield';
+}
+
+/** What a tile gives up, without the plus signs: "gives up 1 Food, 1 Production", or "gives up nothing". */
+export function givesUpText(lost: Yields | null | undefined): string {
+  const text = lost ? yieldsText(lost) : 'no yield';
+  return `gives up ${text === 'no yield' ? 'nothing' : text.replace(/(^|, )\+/g, '$1')}`;
 }
 
 /** Changed yields as before → after (e.g. "Food 2 → 4"). */
@@ -147,7 +159,7 @@ export function productionStallText(
   switch (stall.kind) {
     case 'Population': {
       const subject = item ? itemName(item, faction) : 'This build';
-      return `Build stalled: ${subject} needs population ${stall.required} (${stall.available} after growth next turn). Its progress stays banked; grow the city or choose another build.`;
+      return `Build stalled: ${subject} needs population ${stall.required} (${stall.available} after growth next turn). Its progress is kept; grow the city or choose another build.`;
     }
     case 'SpawnBlocked':
       return 'Build stalled: no room for the new unit. Move a unit away from the city.';

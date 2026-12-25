@@ -33,9 +33,9 @@
 //! technologies; nothing assumes five. Nothing else needs to change: the gate, costs,
 //! the AI and the research screen read this table.
 
+use crate::kind_set::KindSet;
 use crate::state::{GameState, Player};
 use crate::types::*;
-use std::collections::BTreeSet;
 
 pub const ERA_COUNT: usize = 9;
 /// The era an empire starts in.
@@ -218,23 +218,16 @@ pub fn era_techs(era: u8) -> impl Iterator<Item = TechId> {
 
 /// The era an empire knowing exactly `techs` is in: the first with a technology still unknown;
 /// the last era once everything is known.
-#[inline(never)]
-pub fn current_era(techs: &BTreeSet<TechId>) -> u8 {
+#[inline]
+pub fn current_era(techs: &KindSet<TechId>) -> u8 {
     // TechId order matches TECHS, and the eras are contiguous in that order. The first gap
-    // in the known prefix is therefore the first era with an unknown technology. Walking the
-    // set once avoids scanning TECHS for every era and looking up each technology again.
-    let mut next = 0;
-    for tech in techs {
-        if *tech as usize != next {
-            break;
-        }
-        next += 1;
-    }
+    // in the known prefix is therefore the first era with an unknown technology.
+    let next = techs.trailing_ones();
     TECHS.get(next).map_or(LAST_ERA, |def| def.era)
 }
 
 /// Whether the empire has researched every technology of every era.
-pub fn all_researched(techs: &BTreeSet<TechId>) -> bool {
+pub fn all_researched(techs: &KindSet<TechId>) -> bool {
     TechId::ALL.iter().all(|t| techs.contains(t))
 }
 
@@ -319,7 +312,7 @@ pub fn foundation_era(tech: TechId) -> Option<u8> {
 }
 
 /// Direct prerequisites of `tech` that are not yet in `known`, in declaration order.
-pub fn missing_prerequisites(known: &BTreeSet<TechId>, tech: TechId) -> Vec<TechId> {
+pub fn missing_prerequisites(known: &KindSet<TechId>, tech: TechId) -> Vec<TechId> {
     prerequisites(tech)
         .iter()
         .copied()
@@ -329,7 +322,7 @@ pub fn missing_prerequisites(known: &BTreeSet<TechId>, tech: TechId) -> Vec<Tech
 
 /// Unknown technologies at or below `foundation_era(tech)` (rolling two-era foundation), in
 /// `TECHS` table order. Faction-skipped technologies start in `known` and are therefore excluded.
-pub fn missing_foundations(known: &BTreeSet<TechId>, tech: TechId) -> Vec<TechId> {
+pub fn missing_foundations(known: &KindSet<TechId>, tech: TechId) -> Vec<TechId> {
     let Some(max_era) = foundation_era(tech) else {
         return Vec::new();
     };
@@ -342,7 +335,7 @@ pub fn missing_foundations(known: &BTreeSet<TechId>, tech: TechId) -> Vec<TechId
 }
 
 /// Whether the rolling two-era foundation (`E - 2` and earlier) is satisfied for `tech`.
-pub fn foundation_met(known: &BTreeSet<TechId>, tech: TechId) -> bool {
+pub fn foundation_met(known: &KindSet<TechId>, tech: TechId) -> bool {
     let Some(max_era) = foundation_era(tech) else {
         return true;
     };
@@ -364,7 +357,7 @@ pub enum ResearchBlocker {
 
 /// Reason an unknown `tech` cannot be researched given `known`, or `None` when all direct
 /// prerequisites and the rolling two-era foundation are met.
-pub fn research_blocker(known: &BTreeSet<TechId>, tech: TechId) -> Option<ResearchBlocker> {
+pub fn research_blocker(known: &KindSet<TechId>, tech: TechId) -> Option<ResearchBlocker> {
     let missing_prereqs = missing_prerequisites(known, tech);
     if !missing_prereqs.is_empty() {
         return Some(ResearchBlocker::MissingPrerequisites(missing_prereqs));
@@ -385,7 +378,7 @@ pub fn research_blocker(known: &BTreeSet<TechId>, tech: TechId) -> Option<Resear
 
 /// Whether an empire knowing `known` may research `tech` now: unknown, all direct prerequisites
 /// known, and the rolling two-era foundation (`E - 2` and earlier) complete.
-pub fn researchable_with(known: &BTreeSet<TechId>, tech: TechId) -> bool {
+pub fn researchable_with(known: &KindSet<TechId>, tech: TechId) -> bool {
     !known.contains(&tech)
         && prerequisites(tech).iter().all(|p| known.contains(p))
         && foundation_met(known, tech)
@@ -400,7 +393,7 @@ pub fn researchable(p: &Player, tech: TechId) -> bool {
 /// Reason `queue[index]` is illegal at its place in `queue` (given `known` plus provisionally
 /// learning `queue[..index]`), or `None` when it is legal.
 pub fn queue_blocker(
-    known: &BTreeSet<TechId>,
+    known: &KindSet<TechId>,
     queue: &[TechId],
     index: usize,
 ) -> Option<ResearchBlocker> {
@@ -414,25 +407,29 @@ pub fn queue_blocker(
 /// (including `target` itself at the end): visits missing older-era foundations in table order,
 /// then direct prerequisites in declaration order, never repeating a technology. Empty when
 /// `target` is already known.
-pub fn research_path(known: &BTreeSet<TechId>, target: TechId) -> Vec<TechId> {
+pub fn research_path(known: &KindSet<TechId>, target: TechId) -> Vec<TechId> {
     let mut have = known.clone();
     let mut path = Vec::new();
-    fn visit(tech: TechId, have: &mut BTreeSet<TechId>, path: &mut Vec<TechId>) {
+    let mut done_era: i32 = -1;
+    fn visit(tech: TechId, have: &mut KindSet<TechId>, done_era: &mut i32, path: &mut Vec<TechId>) {
         if have.contains(&tech) {
             return;
         }
-        if let Some(max_era) = foundation_era(tech) {
+        if let Some(max_era) = foundation_era(tech)
+            && i32::from(max_era) > *done_era
+        {
             for def in TECHS.iter().take_while(|d| d.era <= max_era) {
-                visit(def.id, have, path);
+                visit(def.id, have, done_era, path);
             }
+            *done_era = (*done_era).max(i32::from(max_era));
         }
         for &prereq in prerequisites(tech) {
-            visit(prereq, have, path);
+            visit(prereq, have, done_era, path);
         }
         have.insert(tech);
         path.push(tech);
     }
-    visit(target, &mut have, &mut path);
+    visit(target, &mut have, &mut done_era, &mut path);
     path
 }
 
@@ -497,5 +494,53 @@ pub fn learn(
             era: era + 1,
             first,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn naive_research_path(known: &KindSet<TechId>, target: TechId) -> Vec<TechId> {
+        let mut have = known.clone();
+        let mut path = Vec::new();
+        fn visit(tech: TechId, have: &mut KindSet<TechId>, path: &mut Vec<TechId>) {
+            if have.contains(&tech) {
+                return;
+            }
+            if let Some(max_era) = foundation_era(tech) {
+                for def in TECHS.iter().take_while(|d| d.era <= max_era) {
+                    visit(def.id, have, path);
+                }
+            }
+            for &prereq in prerequisites(tech) {
+                visit(prereq, have, path);
+            }
+            have.insert(tech);
+            path.push(tech);
+        }
+        visit(target, &mut have, &mut path);
+        path
+    }
+
+    #[test]
+    fn research_path_matches_naive_foundation_walk_for_every_tech() {
+        let empty = KindSet::new();
+        let mut partial = KindSet::new();
+        for (i, def) in TECHS.iter().enumerate() {
+            if i % 3 == 0 {
+                partial.insert(def.id);
+            }
+        }
+        for known in [&empty, &partial] {
+            for def in TECHS.iter() {
+                assert_eq!(
+                    research_path(known, def.id),
+                    naive_research_path(known, def.id),
+                    "mismatch for {:?}",
+                    def.id
+                );
+            }
+        }
     }
 }

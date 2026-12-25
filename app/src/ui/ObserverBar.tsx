@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { endTurn } from '../gameOutcome';
 import { OBSERVER_SPEEDS, canStepBack, type ObserverPerspective, type ObserverSpeed } from '../observer';
 import { useGame } from '../store';
 import { empireOfPlayer } from '../empires';
@@ -11,8 +12,6 @@ export function ObserverBar() {
   const observer = useGame((s) => s.observer);
   const spectator = useGame((s) => s.spectator);
   const view = useGame((s) => (s.views ? s.views[s.seat] : null));
-  const report = useGame((s) => s.report);
-  const reportOpen = useGame((s) => s.reportOpen);
   const set = useGame((s) => s.set);
   const togglePlay = useGame((s) => s.observerTogglePlay);
   const stepBack = useGame((s) => s.observerStepBack);
@@ -81,7 +80,7 @@ export function ObserverBar() {
             onChange={(e) => onSpecPerspectiveChange(e.target.value)}
             data-testid="spectator-perspective"
           >
-            <option value="god">All Empires (Full Map)</option>
+            <option value="god">God view</option>
             {view.players.map((p) => (
               <option key={p.id} value={String(p.id)}>
                 {empireOfPlayer(view, p.id)}{p.alive ? '' : ' (eliminated)'}
@@ -89,20 +88,6 @@ export function ObserverBar() {
             ))}
           </select>
         </label>
-        {report && (
-          <>
-            <span className="obs-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={`btn quiet obs-btn${reportOpen ? ' active' : ''}`}
-              onClick={() => set({ reportOpen: !reportOpen })}
-              aria-pressed={reportOpen}
-              data-testid="spectator-events"
-            >
-              Events
-            </button>
-          </>
-        )}
       </div>
     );
   }
@@ -165,7 +150,7 @@ export function ObserverBar() {
     <>
       {observer.cleanHud && (
         <div className="obs-clean-pill paper-grain" data-testid="obs-clean-pill" aria-label="Timelapse summary">
-          <span className="obs-clean-turn">Turn {view.turn}</span>
+          <span className="obs-clean-turn">Turn {endTurn(view)}</span>
           {standings.length > 0 && (
             <ul className="obs-clean-leaders">
               {standings.map((p) => (

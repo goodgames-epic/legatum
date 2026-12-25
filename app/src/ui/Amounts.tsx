@@ -2,6 +2,7 @@ import { Fragment, type CSSProperties, type ReactNode } from 'react';
 import type { Yields } from '../types';
 import { iconUrl, resourceArtUrl } from '../icons';
 import { YIELD_COLORS } from '../theme';
+import { thousands } from '../score';
 import { AMOUNT_ICON, AMOUNT_YIELD, RESOURCE_UNITS, splitAmounts, yieldParts, type AmountUnit } from './amountParts';
 import './Amounts.css';
 
@@ -10,9 +11,11 @@ import './Amounts.css';
  * The unit's word stays in the accessible name (a screen-reader-only span, so copied text and text
  * queries still read "+3 Science") and in the hover title. Every screen renders amounts through
  * this, so none hand-writes "+3 Science" (legatum-ui: yield amounts carry their icon everywhere).
+ * Four digits or more are grouped here ("1,234"), so prose from any source reads the same.
  * `tight`: a punctuation mark follows the icon ("+3 [icon]; upgrades"), so the icon's own side space does not read as a stray space before it.
  */
-export function Amount({ sign = '', n, unit, tight = false }: { sign?: '' | '+' | '−'; n: number | string; unit: AmountUnit; tight?: boolean }) {
+export function Amount({ sign = '', n: raw, unit, tight = false }: { sign?: '' | '+' | '−'; n: number | string; unit: AmountUnit; tight?: boolean }) {
+  const n = String(raw).replace(/\d{4,}/g, (digits) => thousands(Number(digits)));
   const named = RESOURCE_UNITS.includes(unit);
   const url = named ? resourceArtUrl(unit, 32) : iconUrl(AMOUNT_ICON[unit]);
   if (!url) return <>{sign}{n} {unit}</>;
@@ -32,10 +35,16 @@ export function Quantity({ value, unit, plus = false }: { value: number; unit: A
 /** Prose with its amounts turned into number + icon: "Upgrade from Library; +4 Science" and the like. */
 export function Amounts({ text }: { text: string | null | undefined }) {
   const segments = splitAmounts(text);
+  const bracketed = (i: number) => {
+    const s = segments[i], before = segments[i - 1], after = segments[i + 1];
+    return !!s && 'amount' in s && !!before && 'text' in before && before.text.endsWith('(') && !!after && 'text' in after && after.text.startsWith(')');
+  };
   return <>{segments.map((s, i) => {
-    if (!('amount' in s)) return <Fragment key={i}>{s.text}</Fragment>;
     const next = segments[i + 1];
-    return <Amount key={i} {...s.amount} tight={!!next && 'text' in next && /^[;,.:)]/.test(next.text)} />;
+    // "(−2 VP)": the brackets stay on the amount's line, as an inline box may break from the text beside it.
+    if (!('amount' in s)) return <Fragment key={i}>{s.text.slice(bracketed(i - 1) ? 1 : 0, bracketed(i + 1) ? -1 : undefined)}</Fragment>;
+    const amount = <Amount key={i} {...s.amount} tight={!!next && 'text' in next && /^[;,.:)]/.test(next.text)} />;
+    return bracketed(i) ? <span key={i} className="amt-bracket">({amount})</span> : amount;
   })}</>;
 }
 

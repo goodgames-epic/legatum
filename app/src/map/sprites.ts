@@ -63,13 +63,14 @@ function canvas(w: number, h: number, dpr: number): [HTMLCanvasElement, CanvasRe
 }
 
 /** Draw text with manual tracking (canvas letterSpacing is not everywhere). Returns the width. */
-function spaced(g: CanvasRenderingContext2D, text: string, x: number, y: number, track: number, draw = true): number {
+function spaced(g: CanvasRenderingContext2D, text: string, x: number, y: number, track: number, draw = true, outline = false): number {
   let w = 0;
   for (const ch of text) w += g.measureText(ch).width + track;
   w -= track;
   if (!draw) return w;
   let cx = x;
   for (const ch of text) {
+    if (outline) g.strokeText(ch, cx, y);
     g.fillText(ch, cx, y);
     cx += g.measureText(ch).width + track;
   }
@@ -111,13 +112,12 @@ export function drawToken(
 ) {
   const q = Math.round(w * 2) / 2;
   if (animFrame) {
-    const stoneBase = !!animFrame.meta.stoneBase;
-    const base = cached(`animbase|${look}|${color}|${q}|${dpr}|${stoneBase ? 1 : 0}`, () =>
-      animatedTokenBase(color, q, dpr, stoneBase),
+    const base = cached(`animbase|${look}|${color}|${q}|${dpr}`, () =>
+      animatedTokenBase(color, q, dpr),
     );
     drawAnimatedFigure(ctx, base, animFrame, x, y, q, alpha);
     ctx.globalAlpha = alpha;
-    drawPlayerNumber(ctx, look, owner, x - w * 0.9, y - w * 0.85, faction);
+    drawPlayerNumber(ctx, look, owner, x - w * 0.9, y - w * 0.85, dpr, faction);
     ctx.globalAlpha = 1;
     return;
   }
@@ -131,7 +131,7 @@ export function drawToken(
     );
   ctx.globalAlpha = alpha;
   ctx.drawImage(sp.c, x - sp.ax, y - sp.ay, sp.w, sp.h);
-  drawPlayerNumber(ctx, look, owner, x - w * 0.9, y - w * 0.85, faction);
+  drawPlayerNumber(ctx, look, owner, x - w * 0.9, y - w * 0.85, dpr, faction);
   ctx.globalAlpha = 1;
 }
 
@@ -244,13 +244,12 @@ function drawAnimatedFigure(ctx: CanvasRenderingContext2D, base: Sprite, animFra
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.drawImage(base.c, x - base.ax, y - base.ay, base.w, base.h);
-  if (animFrame.meta.mode === 'pixel') ctx.imageSmoothingEnabled = false;
   ctx.drawImage(animFrame.image, animFrame.sx, animFrame.sy, animFrame.sw, animFrame.sh, r.x, r.y, r.w, r.h);
   ctx.restore();
 }
 
 /** Cached vellum pool + ground contact ellipse / owner ring beneath an opt-in animated unit sprite (#1042). */
-function animatedTokenBase(color: string, w: number, dpr: number, stoneBase: boolean, notch?: string): Sprite {
+function animatedTokenBase(color: string, w: number, dpr: number, notch?: string): Sprite {
   const S = miniSide(w);
   const pad = Math.max(4, Math.ceil(S * (MINI.haloR - 0.5)) + 3);
   const size = S + 2 * pad;
@@ -271,29 +270,15 @@ function animatedTokenBase(color: string, w: number, dpr: number, stoneBase: boo
   }
   const baseY = top + S * 0.9, baseRx = S * 0.27, baseRy = S * 0.09;
   const ring = MINI.ring;
-  if (stoneBase) {
-    const shadedStone = mixInk(color, 0.46);
-    const ellipse = (rx: number, ry: number, fill: string) => { g.beginPath(); g.ellipse(cx, baseY, rx, ry, 0, 0, Math.PI * 2); g.fillStyle = fill; g.fill(); };
-    g.beginPath(); g.ellipse(cx + 1, baseY + 1.6, baseRx + 3 + ring, baseRy + 2.4 + ring * 0.4, 0, 0, Math.PI * 2); g.fillStyle = ATLAS.tone.shadow; g.fill();
-    ellipse(baseRx + 2.4 + ring + 1, baseRy + 1.8 + ring * 0.4 + 0.8, INK.atlas.ink);
-    ellipse(baseRx + 2.4 + ring, baseRy + 1.8 + ring * 0.4, color);
-    ellipse(baseRx + 2.4, baseRy + 1.8, rgba(shadedStone, 0.82));
-    g.strokeStyle = INK.atlas.ink; g.lineWidth = ATLAS.pen.thin; g.stroke();
-    if (notch) {
-      g.beginPath(); g.ellipse(cx, baseY, baseRx + 2.4 + ring / 2, baseRy + 1.8 + ring * 0.2, 0, Math.PI * 0.8, Math.PI * 1.12);
-      g.strokeStyle = notch; g.lineWidth = ring + 0.6; g.stroke();
-    }
-  } else {
-    // Base-free animated unit: subtle drawn umber contact ellipse + owner colour ground ring so ownership stays unmistakable.
-    g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 1.5, baseRy + 1.2, 0, 0, Math.PI * 2);
-    g.fillStyle = rgba(INK.atlas.ink, 0.22); g.fill();
-    g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 2.2 + ring * 0.5, baseRy + 1.6 + ring * 0.25, 0, 0, Math.PI * 2);
-    g.strokeStyle = INK.atlas.ink; g.lineWidth = ring + 1.2; g.stroke();
-    g.strokeStyle = color; g.lineWidth = ring; g.stroke();
-    if (notch) {
-      g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 2.2 + ring * 0.5, baseRy + 1.6 + ring * 0.25, 0, Math.PI * 0.8, Math.PI * 1.12);
-      g.strokeStyle = notch; g.lineWidth = ring + 0.6; g.stroke();
-    }
+  // Base-free animated unit: subtle drawn umber contact ellipse + owner colour ground ring so ownership stays unmistakable.
+  g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 1.5, baseRy + 1.2, 0, 0, Math.PI * 2);
+  g.fillStyle = rgba(INK.atlas.ink, 0.22); g.fill();
+  g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 2.2 + ring * 0.5, baseRy + 1.6 + ring * 0.25, 0, 0, Math.PI * 2);
+  g.strokeStyle = INK.atlas.ink; g.lineWidth = ring + 1.2; g.stroke();
+  g.strokeStyle = color; g.lineWidth = ring; g.stroke();
+  if (notch) {
+    g.beginPath(); g.ellipse(cx, baseY + 0.5, baseRx + 2.2 + ring * 0.5, baseRy + 1.6 + ring * 0.25, 0, Math.PI * 0.8, Math.PI * 1.12);
+    g.strokeStyle = notch; g.lineWidth = ring + 0.6; g.stroke();
   }
   return { c, ax: cx, ay: top + S * 0.5, w: size, h: size };
 }
@@ -451,7 +436,13 @@ export function drawPromotion(ctx: CanvasRenderingContext2D, _look: LookId, leve
   drawRankInsignia(ctx, rank, x - w - width / 2, bottom - height, width);
 }
 
-/** The SVG uses these exact paths, colours and weights. At far zoom the badge stays screen-sized. */
+/** Zoomed out, where a rank badge goes beside a roundel of half-width `half` at the origin: off its upper right, over the rim and clear of the people's emblem. */
+export function farRankRect(half: number): Rect {
+  const w = 13, h = w * 34 / 24;
+  return { x: half * 0.7, y: half * 0.25 - h, w, h };
+}
+
+/** The SVG uses these exact paths, colours and weights. */
 const rankPaths = new Map<string, Path2D>();
 export function drawRankInsignia(ctx: CanvasRenderingContext2D, rank: RankLevel, left: number, top: number, width = 18) {
   const pathOf = (d: string) => {
@@ -537,7 +528,7 @@ export function drawTag(ctx: CanvasRenderingContext2D, look: LookId, x: number, 
 
 
 /** An ownership roundel, separate from population and order badges: the faction glyph used on race portraits, ringed in its seat colour. */
-function drawPlayerNumber(ctx: CanvasRenderingContext2D, look: LookId, owner: number, x: number, y: number, faction?: Faction) {
+function drawPlayerNumber(ctx: CanvasRenderingContext2D, look: LookId, owner: number, x: number, y: number, dpr: number, faction?: Faction) {
   if (owner === 255) return; // Barbarians carry no faction crest; their token is their mark.
   ctx.save();
   ctx.beginPath();
@@ -552,7 +543,7 @@ function drawPlayerNumber(ctx: CanvasRenderingContext2D, look: LookId, owner: nu
   ctx.strokeStyle = INK.atlas.ink;
   ctx.lineWidth = ATLAS.pen.hair;
   ctx.stroke();
-  const mark = faction ? tintedIcon(`faction-${faction.toLowerCase()}`, playerInk(owner), 12) : null;
+  const mark = faction ? tintedIcon(`faction-${faction.toLowerCase()}`, playerInk(owner), 12 * dpr) : null;
   if (mark) ctx.drawImage(mark, x - 6, y - 6, 12, 12);
   else {
     // A missing faction still has a legible fallback until its identity is available.
@@ -580,9 +571,8 @@ const barb = () => ATLAS.barb;
 export function drawBarbarianToken(ctx: CanvasRenderingContext2D, look: LookId, kind: UnitKind, military: boolean, x: number, y: number, w: number, dpr: number, animFrame?: UnitAnimFrame | null) {
   const q = Math.round(w * 2) / 2;
   if (animFrame) {
-    const stoneBase = !!animFrame.meta.stoneBase;
-    const base = cached(`barbanimbase|${look}|${q}|${dpr}|${stoneBase ? 1 : 0}`, () =>
-      animatedTokenBase(barb().ink, q, dpr, stoneBase, barb().blood),
+    const base = cached(`barbanimbase|${look}|${q}|${dpr}`, () =>
+      animatedTokenBase(barb().ink, q, dpr, barb().blood),
     );
     drawAnimatedFigure(ctx, base, animFrame, x, y, q, 1);
     return;
@@ -685,7 +675,7 @@ export function drawPip(ctx: CanvasRenderingContext2D, look: LookId, owner: numb
     return;
   }
   if (round) {
-    const sp = cached(`rpip|${kind}|${faction ?? ''}|${owner}|${half}|${dpr}`, () => {
+    const sp = cached(`rpip|${kind}|${faction ?? ''}|${playerInk(owner)}|${half}|${dpr}`, () => {
       const pad = 3, r = half + 1, size = 2 * r + 2 * pad;
       const [c, g] = canvas(size, size, dpr);
       const o = pad + r;
@@ -702,7 +692,7 @@ export function drawPip(ctx: CanvasRenderingContext2D, look: LookId, owner: numb
     ctx.drawImage(sp.c, x - sp.ax, y - sp.ay, sp.w, sp.h);
     return;
   }
-  const sp = cached(`pip|${look}|${owner === 255 ? 'b' : owner}|${military}|${half}|${dpr}`, () => {
+  const sp = cached(`pip|${look}|${owner === 255 ? 'b' : playerInk(owner)}|${faction ?? ''}|${military}|${half}|${dpr}`, () => {
     const { pen, seat } = ATLAS;
     const B = barb();
     const pad = 3, size = 2 * half + 2 * pad;
@@ -740,7 +730,7 @@ export function drawPip(ctx: CanvasRenderingContext2D, look: LookId, owner: numb
 /** A city's seal when zoomed out: a parchment disc ringed in the seat colour, the faction glyph (or population) in ink, the founder's star for an original capital. */
 export function sealSprite(look: LookId, b: BannerSpec, r: number, dpr: number): Sprite {
   const q = Math.round(r * 2) / 2;
-  return cached(`seal|${look}|${b.owner}|${b.pop}|${starKey(b.capital)}|${goalKey(b.goal)}|${b.selected}|${b.glyph}|${q}|${dpr}`, () => {
+  return cached(`seal|${look}|${b.color}|${b.pop}|${starKey(b.capital)}|${goalKey(b.goal)}|${b.selected}|${b.glyph}|${q}|${dpr}`, () => {
     const I = INK.atlas, { pen, seat } = ATLAS;
     // The capital's star and a goal city's mark stand out past the disc, so a marked seal gets the room it needs.
     const pad = b.capital || b.goal ? Math.max(4, Math.ceil(q * 0.95) + 1) : 4, size = 2 * q + 2 * pad;
@@ -1183,10 +1173,11 @@ export function drawLabel(
   scale: number,
   dpr: number,
   draw = true,
+  outline = false,
 ): Rect {
   const F = FONTS[look];
   const px = Math.round((kind === 'sea' ? 20 : 13) * scale);
-  const sp = cached(`lab|${look}|${kind}|${text}|${color}|${px}|${dpr}`, () => {
+  const sp = cached(`lab|${outline}|${look}|${kind}|${text}|${color}|${px}|${dpr}`, () => {
     const font = kind === 'sea' ? `italic ${500} ${px}px ${F.display}` : `600 ${px}px ${F.sans}`;
     const track = kind === 'sea' ? px * (0.3) : px * 0.6;
     const [, m] = canvas(1, 1, 1);
@@ -1196,7 +1187,12 @@ export function drawLabel(
     const [c, g] = canvas(w + 8, h, dpr);
     g.font = font;
     g.fillStyle = color;
-    spaced(g, text, 4, px * 1.12, track);
+    if (outline) {
+      g.strokeStyle = 'rgba(242,244,218,0.86)';
+      g.lineJoin = 'round';
+      g.lineWidth = 2.5;
+    }
+    spaced(g, text, 4, px * 1.12, track, true, outline);
     return { c, ax: (w + 8) / 2, ay: h / 2, w: w + 8, h };
   });
   if (draw) {

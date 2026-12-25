@@ -207,9 +207,9 @@ export type SocketFactory = (url: string) => SocketLike;
 const CLOSE_TOO_MANY_FROM_ADDRESS = 1013;
 const CLOSE_TOO_FAST = 4029;
 const TOO_FAST_PAUSE_MS = 30_000;
-export const MSG_TOO_MANY_WINDOWS = 'Too many people on your internet connection have joined this game. Close any extra windows, then pick your seat again.';
+export const MSG_TOO_MANY_WINDOWS = 'Too many people on your internet connection have joined this game. Close any extra windows, then join again.';
 export const MSG_TOO_FAST = 'You are sending too much, too fast. Pausing for 30 seconds, then reconnecting.';
-export const MSG_STILL_TOO_FAST = 'You are still sending too much, too fast. Wait a minute, then pick your seat again.';
+export const MSG_STILL_TOO_FAST = 'You are still sending too much, too fast. Wait a minute, then join again.';
 
 export type ConnState = 'connecting' | 'open' | 'reconnecting' | 'closed' | 'taken';
 
@@ -288,6 +288,16 @@ function keepSeat(k: KeptSeat) {
     globalThis.localStorage?.setItem(KEPT_KEY, JSON.stringify(k));
   } catch {
     // best effort: the host can still open the seat
+  }
+}
+
+/** Forget a seat the host no longer accepts, unless another tab has since kept a newer one. */
+function forgetKeptSeat(room: string, token: string | null) {
+  if (!token || keptSeat(room)?.token !== token) return;
+  try {
+    globalThis.localStorage?.removeItem(KEPT_KEY);
+  } catch {
+    // best effort: the host refuses the seat again
   }
 }
 
@@ -705,16 +715,20 @@ export class RemoteClient implements GameClient {
         pending.resolve(msg.quote);
         break;
       }
-      case 'error':
+      case 'error': {
         this.validatingOrders = [];
         if (sock && msg.code === 'seat_taken') this.takeoverSocket = sock;
-        if (msg.code && GIVE_UP_CODES.has(msg.code)) {
-          // A join code the host refused, or the host removed this player: waiting cannot fix it.
+        // The seat is no longer this guest's: the host removed them, opened the seat since, or resumed the game
+        // from a save (new credentials). The host's own tab keeps its seat, which it can reclaim.
+        const seatLost = msg.code === 'removed' || (msg.code === 'invalid_seat_credential' && this.room !== '');
+        if (seatLost || (msg.code && GIVE_UP_CODES.has(msg.code))) {
+          // A join code the host refused, or a lost seat: waiting cannot fix it.
           this.stopped = true;
           this.socket = null;
           if (this.pingTimer) this.timers.stop(this.pingTimer);
           this.pingTimer = null;
-          if (msg.code === 'removed') {
+          if (seatLost) {
+            forgetKeptSeat(this.room, this.token);
             this.token = null;
             rememberSeat(null);
           }
@@ -723,6 +737,7 @@ export class RemoteClient implements GameClient {
         }
         this.listeners.error?.(msg.message, msg.code);
         break;
+      }
       case 'pong':
         break;
       case 'map_ping':

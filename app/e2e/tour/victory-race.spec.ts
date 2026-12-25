@@ -50,14 +50,14 @@ for (const size of SIZES) test.describe(`screen tour ${size.name}`, () => {
       await shot(page, size, name);
       if (team === 3) {
         // A rival's alarm leads with Declare war while it is legal; Esc dismisses it.
-        await expect(alarm.locator('.alarm-primary')).toHaveAccessibleName(/^(Declare War on|Join the coalition)/);
+        await expect(alarm.locator('.alarm-primary')).toHaveAccessibleName(/^(Declare War on|Declare War and join|Join the coalition)/);
         await page.keyboard.press('Escape');
       } else await alarm.getByRole('button', { name: /^See the race/ }).click();
       await expect(alarm).toHaveCount(0);
       await page.evaluate(() => (window as unknown as GameWindow).legatum.getState().set({ vpExpanded: false }));
     }
     await stageHoldReport(page, [holdBroken(3)], { reportOpen: true });
-    await expect(page.getByRole('complementary', { name: 'Turn report' }).locator('.rline', { hasText: /was broken after 6 of 10 turns/ })).toBeVisible();
+    await expect(page.getByRole('complementary', { name: 'Turn report' }).locator('.rline', { hasText: /was broken after 6\sof\s10 turns/ })).toBeVisible();
     await page.mouse.move(5, size.height / 2);
     await shot(page, size, '45-hold-broken-report');
   });

@@ -31,15 +31,15 @@ import type {
   UnitKind,
 } from './types';
 import { addAutomatedOrders, addCityAutomatedOrders, automatedUnits, hasAutomatedCities } from './automation';
-import { addCampaignOrders, hasCampaigns } from './campaigns';
+import { addCampaignOrders, hasCampaigns, restoreCampaignOrders } from './campaigns';
 import { airOrderPlane, nextUnitNeedingOrders } from './orders';
 import { peacefulRangedAt } from './diplomacy';
 import { topDecision, nextDecision, pendingDecisions, type PendingDecision } from './turnFlow';
 import { pendingRetire } from './goalActions';
 import { coloniaFounder, seenGoalsAfterTurn } from './goalDecision';
-import { aircraftNeedingOrders, settleHealing, spotsIn, strikeRange, type Hold } from './airWing';
+import { aircraftNeedingOrders, effectiveRange, settleHealing, spotsIn, type Hold } from './airWing';
 import { releasedGarrison, type ReleasedUnit } from './releasedGarrison';
-import { contextFromViews, formatEvents, movementPaths, objectiveCloseLines, releasedGarrisonLines, settlerSiteLines, type HoldCard, type ReportLine, type EventCategory } from './format';
+import { movementPaths, turnLines, type HoldCard, type ReportLine, type EventCategory } from './format';
 import { buildCombatPlan, captureTime, planAttackers, replayPlan, skipQueue, type CombatPlan, type FxBeat } from './map/combatFx';
 import { fightLabel } from './celebrate/losses';
 import { pendingAttackSheets, prepareUnitAnimSheets, unitSpriteMode } from './unitAnim';
@@ -70,8 +70,9 @@ import { hostedGameSave, hostingRecord, startHosting, stopHosting } from './net/
 import { RelayRefusal } from './net/browserHost';
 import { HOST_AWAY, HOST_OFFLINE, connectionFirst, roomBase } from './platform/relayLobby';
 import { checkSaveText } from './platform/saveLimits';
+import { mirrorAutosaveToApp } from './platform/appSaves';
 import { listAutosaves, newCampaignId, readPendingOrders, writeAutosave as keepAutosave, writePendingOrders, type AutosaveRecord } from './platform/autosaveStore';
-import { claimNewCampaignIfSignedIn, getTabLoadedRevision, restoreTabRevisionForRecord, uploadCloudSave } from './platform/accounts';
+import { adoptCloudRevision, claimNewCampaignIfSignedIn, getTabLoadedRevision, restoreTabRevisionForRecord, unsentTurn, uploadCloudSave } from './platform/accounts';
 import { abandonGameHistory, recordGameHistory } from './platform/archive';
 import { ASTRA_PLAYTEST, historyToRecord, isAstraPlaytestPage, isHistoryCheckpoint } from './platform/gameUpload';
 import { currentActivePlaySeconds, currentPlaySessionId, resetActivePlayTurn } from './activePlayTime';
@@ -83,6 +84,7 @@ import { mapViewport } from './map/camera';
 import { cancelTurnFeedback, feel, feedbackForTurn, playTurnFeedback } from './feel';
 import { MAX_LIVE_FEEDBACK, sanitizeLiveFeedback, speechRecognitionSupported, type LiveFeedbackEntry } from './liveFeedback';
 import { TrainingDriver, reportLine as trainingReportLine, trainingCapMs, writeTrainingLog, type TrainingEngine, type TrainingProgress, type TrainingUi } from './training';
+import { unmetSeats } from './empires';
 import { setSeatFactions } from './theme';
 import { PING_MIN_GAP_MS, pingAvailable, withPing, type TeamPing } from './teamPing';
 import {
@@ -122,6 +124,8 @@ export interface NetState {
   seats: SeatStatus[];
   turnSecondsLeft?: number | null;
   conn: ConnState;
+  /** Why a running game's connection is over (`conn` closed): the banner's reason, apart from any later notice. */
+  closedReason?: string | null;
   /** The last join was refused; only an explicit loopback action may replace its token. */
   credentialRejected?: boolean;
   /** A guest: the host wants a join code for a seat (the lobby row said Locked, or the host refused a claim). */
@@ -222,10 +226,23 @@ export interface SaveFile {
 
 /** Old local saves with several human empires must be resumed through an online room. */
 export function needsOnlineHost(save: Pick<SaveFile, 'game'>): boolean {
+  return (humanPlayers(save) ?? 0) > 1;
+}
+
+/**
+ * A file of a watched AI vs AI game that opens here. Watched games are not autosaved, so opening one replaces no saved
+ * game and asks nothing. One from older rules may open in the build that made it, and that build may still save watched
+ * games: that one asks.
+ */
+export function opensWatched(save: Pick<SaveFile, 'game'>): boolean {
+  return humanPlayers(save) === 0 && saveHasCurrentRules(save.game);
+}
+
+function humanPlayers(save: Pick<SaveFile, 'game'>): number | null {
   try {
     const game = JSON.parse(save.game) as { players?: { is_human?: boolean }[] };
-    return (game.players?.filter((player) => player.is_human).length ?? 0) > 1;
-  } catch { return false; } // The normal save parser reports malformed files.
+    return game.players?.length ? game.players.filter((player) => player.is_human).length : null;
+  } catch { return null; } // The normal save parser reports malformed files.
 }
 
 /**
@@ -246,6 +263,8 @@ export function saveRewinds(save: Pick<SaveFile, 'rewinds'>): Rewind[] {
 export interface State {
   screen: Screen;
   setupMode: SetupMode;
+  /** The title opens on its Multiplayer menu the next time it shows; `host`: with Host Game as the main button. */
+  titleMenu: 'multi' | 'host' | null;
   client: GameClient | null;
   /** Player ids known to the engine. This browser controls one seat. */
   humans: number[];
@@ -419,6 +438,8 @@ export interface State {
 
   goto(screen: Screen): void;
   openSetup(mode: SetupMode): void;
+  /** Goes to the title's Multiplayer menu. */
+  openMultiplayer(menu: 'multi' | 'host'): void;
   boot(): Promise<void>;
   refreshStatus(): Promise<ServerStatus | null>;
   /** Hosting: create the game directly (humans first; the host takes seat 0). */
@@ -599,6 +620,10 @@ export const isReadOnlyObserver = (s: Pick<State, 'observer' | 'spectator' | 'vi
   return isSeatEliminated(view, seatSpectator(s.spectator, s.seat, s.views?.length ?? 0));
 };
 
+/** God view: the whole map, through nobody's eyes (watching AI vs AI, or an eliminated player watching on). */
+export const isGodView = (s: Pick<State, 'observer' | 'spectator'>): boolean =>
+  (s.observer.active && s.observer.perspective === 'god') || (s.spectator.unlocked && s.spectator.perspective === 'god');
+
 /** One connected online observer controls pacing; the others acknowledge its turns automatically. */
 export function observerController(net: NetState): SeatStatus | undefined {
   return net.seats.filter((s) => s.connected).sort((a, b) => a.seat - b.seat)[0];
@@ -741,10 +766,11 @@ function writeAutosave(client: GameClient, views: PlayerView[], uploadNow = fals
     }
     checkSaveText(contents);
     const draft = { campaign: game, turn: save.turn, savedAt: save.savedAt, label: save.names.join(' & '), faction: first.players.filter((p) => p.is_human).map((p) => p.faction).join(' & '), text: contents };
-    void keepAutosave(draft)
+    void keepAutosave(draft, unsentTurn)
       .then(() => { if (useGame.getState().autosaveNotice) useGame.getState().set({ autosaveNotice: false }); })
       .catch(failed);
     void uploadCloudSave(draft, { rewind: uploadNow });
+    mirrorAutosaveToApp(draft);
     savedGame = save.game;
   } catch {
     failed();
@@ -788,7 +814,7 @@ export const useGame = create<State>((set, get) => {
     const plane = view?.aircraft?.find((a) => a.id === id);
     const city = plane && view?.cities.find((c) => c.id === plane.city);
     // The picker opens only with something to pick; otherwise the card alone.
-    const targets = view && plane && city ? spotsIn(view, city, strikeRange(plane.kind), s.orders[s.seat] ?? []).hostile.length : 0;
+    const targets = view && plane && city ? spotsIn(view, city, effectiveRange(plane.kind), s.orders[s.seat] ?? []).hostile.length : 0;
     set({ air: { plane: id, what: targets ? 'strike' : null, hover: null } });
   };
   const orderFeedback = (name: OrderFeedback, errors: OrderError[], changed: number[]) => {
@@ -1086,7 +1112,7 @@ export const useGame = create<State>((set, get) => {
         }
         throw new Error(olderRulesMessage(save.playtest));
       }
-      if (needsOnlineHost(save)) throw new Error('This game has other players. Open Multiplayer and choose Host a saved game; they can then join the newly hosted game and take their former seats.');
+      if (needsOnlineHost(save)) throw new Error('This game has other players. Open Multiplayer and choose Host a saved game, so they can rejoin.');
       if (save.client !== 'wasm') throw new Error('This save used the retired TypeScript engine and cannot be loaded by the Rust engine.');
       const client = await createClient();
       measureTurn('loadClient', () => client.load(save.game));
@@ -1100,9 +1126,11 @@ export const useGame = create<State>((set, get) => {
           ? JSON.stringify(save.pendingOrders)
           : null;
       campaign = resume ?? newCampaignId();
-      if (!resume) claimNewCampaignIfSignedIn(campaign);
       const startedAtPhoneWidth = !forkHistory && !save.online && typeof save.startedAtPhoneWidth === 'boolean' ? save.startedAtPhoneWidth : undefined;
       measureTurn('afterLoad', () => afterLoad(client, startedAtPhoneWidth, keptOrders));
+      // A watched game is not saved, as in startGame: an autosave here would replace the player's own saved game.
+      const watched = get().observer.active;
+      if (!resume && !watched) claimNewCampaignIfSignedIn(campaign);
       // A loaded turn may already have taken work before this session.
       workloadFor(get())?.markPartial();
       set({ unitIntros: baselineUnitIntros(get().views ?? [], save.unitIntros) });
@@ -1126,8 +1154,10 @@ export const useGame = create<State>((set, get) => {
       const views = get().views;
       const firstView = views?.[0];
       set({ rewinds: rewind && firstView ? [...rewind.prior, { at: new Date().toISOString(), from_turn: rewind.from, to_turn: firstView.turn }].slice(-MAX_REWINDS) : saveRewinds(save) });
+      // Set only from a cloud save (cloudResume), now that it has loaded: the autosave below uploads against it.
+      if (resume && baseRevision !== undefined) adoptCloudRevision(resume, baseRevision);
       // After a rewind the record goes up at once, so the stored copy loses the turns the player went back from.
-      if (views) measureTurn('loadAutosave', () => writeAutosave(client, views, !!rewind));
+      if (views && !watched) measureTurn('loadAutosave', () => writeAutosave(client, views, !!rewind));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       const refusal = isMissingWasmError(message) ? message : loadErrorMessage(e, save.playtest);
@@ -1229,13 +1259,16 @@ export const useGame = create<State>((set, get) => {
   let trainedThisTurn: TrainingProgress | null = null;
 
   /** Start this turn's battle search while the human plans (games with a Training AI only). */
-  const startTraining = () => {
+  const startTraining = (resolvedView?: PlayerView) => {
     trainingDriver?.cancel();
     trainingDriver = null;
     trainedThisTurn = null;
     const client = get().client;
     const engine = client as unknown as Partial<TrainingEngine> | null;
-    if (!client || client.kind !== 'wasm' || typeof engine?.trainingBegin !== 'function') {
+    // Asking the engine reloads the whole save after a worker turn, so a view that names no searching seat settles it first.
+    const players = resolvedView?.players;
+    const noSearch = players?.length && !players.some((p) => p.search);
+    if (noSearch || !client || client.kind !== 'wasm' || typeof engine?.trainingBegin !== 'function') {
       if (get().training) set({ training: null });
       return;
     }
@@ -1267,13 +1300,7 @@ export const useGame = create<State>((set, get) => {
     next: PlayerView,
   ): TurnReport => {
     const events = observerEventsFor(result, perspective);
-    const ctx = contextFromViews(prev ?? next, next);
-    const lines = [
-      ...formatEvents(events, ctx),
-      ...releasedGarrisonLines(prev, next, ctx),
-      ...settlerSiteLines(prev, next, ctx),
-      ...objectiveCloseLines(prev, next),
-    ];
+    const lines = turnLines(events, prev, next, true);
     return {
       turn: result.turn,
       lines: [lines],
@@ -1324,10 +1351,9 @@ export const useGame = create<State>((set, get) => {
     const readOnly = obs.active || isSeatEliminated(seatView, specFor(seat));
     const alarms = next.map((v, i) => (obs.active || isSeatEliminated(v, specFor(i))) ? [] : alarmsForTurn(events[i] ?? [], prev[i] ?? null, v));
     const lines = next.map((v, i) => {
-      const ctx = contextFromViews(prev[i] ?? v, v);
       const trained = trainedThisTurn ? trainingReportLine(trainedThisTurn, v) : null;
       // A team two VP short of its target leads the report: it is the turn's biggest news.
-      return [...(alarms[i] ?? []).filter((a) => a.kind === 'victoryNear').map((a) => a.line), ...formatEvents(events[i] ?? [], ctx), ...releasedGarrisonLines(prev[i] ?? null, v, ctx), ...settlerSiteLines(prev[i] ?? null, v, ctx), ...objectiveCloseLines(prev[i] ?? null, v), ...(trained ? [trained] : [])];
+      return [...(alarms[i] ?? []).filter((a) => a.kind === 'victoryNear').map((a) => a.line), ...turnLines(events[i] ?? [], prev[i] ?? null, v, obs.active || v.me !== seatPlayerId(v, specFor(i))), ...(trained ? [trained] : [])];
     });
     trainedThisTurn = null;
     const seatEvents = events[seat] ?? [];
@@ -1511,6 +1537,31 @@ export const useGame = create<State>((set, get) => {
     set({ net: null, staging: null, stagingSeat: null, stagingConnected: false, stagingLeaving: false, joinCodeText: '', joinCodeRejected: null, joinCodeLockout: null });
   };
 
+  /**
+   * The restore under way after joining or reconnecting: until the campaigns' orders in the list the host handed back
+   * are told from the player's, Ready would send their units out of the campaign. It lasts through other views of the
+   * same turn; a new turn, game or connection replaces it.
+   */
+  let campaignRestore: { rc: RemoteClient; turn: string } | null = null;
+  const turnKey = (rc: RemoteClient, view: PlayerView) => `${rc.gameId}:${view.turn}`;
+  const restoreCampaigns = async (rc: RemoteClient, view: PlayerView, held: Order[]) => {
+    if (get().client !== rc || !hasCampaigns(view, held)) return;
+    const mine = campaignRestore = { rc, turn: turnKey(rc, view) };
+    set({ busy: 'Planning automation…' });
+    try {
+      const restored = await restoreCampaignOrders(view, held);
+      // A new list, so the map and the campaign cards read the orders again.
+      if (restored && campaignRestore === mine && get().client === rc) set({ orders: [...get().orders] });
+    } catch (error) {
+      console.error('legatum: planning the campaigns again after joining failed', error);
+    } finally {
+      if (campaignRestore === mine) {
+        campaignRestore = null;
+        if (get().client === rc && get().busy === 'Planning automation…') set({ busy: null });
+      }
+    }
+  };
+
   const connectRemote = (seat: Seat, name: string, token?: string) => {
     stopResolving();
     clearObserverTimer();
@@ -1548,7 +1599,10 @@ export const useGame = create<State>((set, get) => {
         if (!live()) return;
         if (conn !== 'open') pendingPurchase = null;
         if (conn !== 'open') stopResolving();
-        setNet({ conn, ...(conn === 'open' ? { credentialRejected: false } : {}) });
+        // In a running game the reason moves into the banner that offers Rejoin; the Join screen keeps its notice.
+        const over = conn === 'closed' && get().screen === 'game';
+        setNet({ conn, closedReason: over ? get().error : null, ...(conn === 'open' ? { credentialRejected: false } : {}) });
+        if (over) set({ error: null });
         if (conn === 'open') readyObserver();
       },
       // In online play this browser has exactly one local seat (index 0).
@@ -1587,9 +1641,14 @@ export const useGame = create<State>((set, get) => {
       error: (message, code) => {
         if (!live()) return;
         stopResolving();
+        // A guest cannot reclaim a seat the host has taken back: they leave the game, as after a removal.
+        const seatLost = code === 'invalid_seat_credential' && !get().net?.status.is_local;
         if (code === 'invalid_seat_credential') {
           setNet({ credentialRejected: true });
-          if (!active()) set({ screen: 'join' });
+          // In the host's game the banner says so, beside Reclaim my seat; a notice would cover it.
+          if (!seatLost && active()) { set({ error: null, busy: null }); return; }
+          message = 'You no longer hold your seat.'; // Choose your seat says what to do next.
+          set({ screen: 'join' });
         }
         if (code === 'join_code_needed' || code === 'wrong_join_code') setNet({ locked: true });
         if (code === 'wrong_join_code' || code === 'too_many_codes' || code === 'join_code_busy') {
@@ -1597,8 +1656,8 @@ export const useGame = create<State>((set, get) => {
           set({ joinCodeRejected: get().joinCodeText, joinCodeLockout: code === 'wrong_join_code' ? null : message, error: null, busy: null });
           return;
         }
-        if (code === 'removed') {
-          // The host took this player out: leave the game screen, keep the room, show why.
+        if (code === 'removed' || seatLost) {
+          // The host took this player out, or the seat back: leave the game screen, keep the room, show why.
           if (remote === rc) dropRemote();
           set({ client: null, views: null, screen: 'join', error: message, busy: null });
           return;
@@ -1608,7 +1667,10 @@ export const useGame = create<State>((set, get) => {
       view: (view, turn, resetOrders, meta) => {
         if (!live()) return;
         lastValidatedErrors = [];
-        set({ busy: null, error: null });
+        // Joining or reconnecting (not open yet): the host's copy of the orders has lost whose they are.
+        const rejoined = rc.state !== 'open';
+        if (rejoined || campaignRestore?.rc !== rc || campaignRestore.turn !== turnKey(rc, view)) campaignRestore = null;
+        set({ busy: campaignRestore ? 'Planning automation…' : null, error: null });
         const next = [view];
         const orders = [rc.pendingOrders()];
         const prev = get().views;
@@ -1624,6 +1686,7 @@ export const useGame = create<State>((set, get) => {
         };
         // Run after RemoteClient has installed the view and completed its reconnect handshake.
         queueMicrotask(readyObserver);
+        if (rejoined) queueMicrotask(() => void restoreCampaigns(rc, view, orders[0]!));
         if (!prev || get().client !== rc) {
           // First view after joining.
           const importedIntros = hostedIntroHistory ?? [];
@@ -1851,7 +1914,7 @@ export const useGame = create<State>((set, get) => {
         const syncCommitMs = tCommit0 !== null && tCommitSync !== null ? tCommitSync - tCommit0 : 0;
         scheduleEndTurnPerf(resolvedTurn, wasmMs, 0, tCommit0, syncCommitMs);
         queueAutosave(client);
-        startTraining();
+        startTraining(asyncRes.views[0]);
         startPlanningAhead();
       } catch (e) {
         if (isWorkerCancelledError(e) || seq !== turnSeq || get().client !== client) return;
@@ -1938,6 +2001,7 @@ export const useGame = create<State>((set, get) => {
   return {
     screen: 'title',
     setupMode: 'solo',
+    titleMenu: null,
     client: null,
     humans: [],
     observer: INACTIVE_OBSERVER,
@@ -2025,6 +2089,10 @@ export const useGame = create<State>((set, get) => {
         endRelaySession();
       }
       set({ screen, ...(screen !== 'game' ? { introSeats: [] } : {}) });
+    },
+    openMultiplayer: (titleMenu) => {
+      set({ titleMenu });
+      get().goto('title');
     },
     openSetup: (setupMode) => set({ screen: 'setup', setupMode, error: null }),
 
@@ -2137,7 +2205,7 @@ export const useGame = create<State>((set, get) => {
     hostOnlineFromSave: async (name, save, code) => {
       const info = get().online;
       if (!info?.relay) return 'This version has no online play.';
-      if (save.client !== 'wasm' || typeof save.game !== 'string') return 'This save cannot be hosted.';
+      if (save.client !== 'wasm' || typeof save.game !== 'string') return 'This save cannot be hosted. Choose another file, or host a new game.';
       try {
         checkSaveText(save.game);
         if (!saveHasCurrentRules(save.game)) return olderRulesMessage(save.playtest);
@@ -2375,6 +2443,9 @@ export const useGame = create<State>((set, get) => {
         // After afterLoad, which starts this game's perf summary from zero.
         if (tMap !== null && tMapDone !== null) recordNewGameMs(tMapDone - tMap);
         if (tStart !== null && tReady !== null) recordStartToTurn1Ms(tReady - tStart);
+        // A watched game is not saved, but it is a new game too: under the last game's id, the title would hide that game's
+        // Continue, and Load an earlier turn would list its turns.
+        campaign = newCampaignId();
         const isObserver = get().observer.active;
         if (isObserver) {
           set({ rewinds: [], introSeats: [] });
@@ -2388,7 +2459,6 @@ export const useGame = create<State>((set, get) => {
         }
         set({ rewinds: [], introSeats: introEnabled() ? get().humans.map((_, i) => i) : [] });
         const views = get().views;
-        campaign = newCampaignId();
         claimNewCampaignIfSignedIn(campaign);
         if (views) writeAutosave(client, views);
       } catch (e) {
@@ -2664,6 +2734,7 @@ export const useGame = create<State>((set, get) => {
     toggleReady: async (which) => {
       const { seat, ready, errors, orders, busy, views, observer: obs } = get();
       if (obs.active || busy || !views || views[0]?.finished) return;
+      if (campaignRestore && campaignRestore.rc === get().client) return;
       const s = which ?? seat;
       const seatView = views[s];
       if (!seatView) return;
@@ -3144,8 +3215,8 @@ export const pendingAlarms = (s: Pick<State, 'report' | 'seat' | 'alarmSeen' | '
 
 // Empire colours follow the faction: tell the colour helpers who is who before any component renders the new views.
 useGame.subscribe((state, previous) => {
-  const players = state.views?.[0]?.players;
-  if (players && state.views !== previous.views) setSeatFactions(players.map((p) => p.faction));
+  const view = state.views?.[state.seat] ?? state.views?.[0];
+  if (view?.players && (state.views !== previous.views || state.seat !== previous.seat)) setSeatFactions(view.players.map((p) => p.faction), unmetSeats(view));
 });
 
 useGame.subscribe((state, previous) => {

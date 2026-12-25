@@ -1,7 +1,7 @@
 // The star that marks an original capital for the whole game, even after it is captured.
 // It follows the scoring rule (core `City::original_capital`), not the current capital (`is_capital`),
 // which moves to a replacement city that scores nothing. One place decides the mark and its words.
-import { empireOfPlayer } from './empires';
+import { empireIfMet, empireOfPlayer } from './empires';
 import { playerInk } from './theme';
 import type { CityView, PlayerId, PlayerView } from './types';
 
@@ -23,6 +23,14 @@ export interface CapitalMark {
 }
 
 type MarkView = Pick<PlayerView, 'me' | 'team' | 'players'>;
+const NOBODY = -1;
+
+/** The view for words that say "you" or "your" to someone who only watches: they own nothing, so every empire goes by its name. */
+export const unseated = (view: PlayerView): PlayerView => ({ ...view, me: NOBODY, team: NOBODY });
+
+/** Whether a view was made by `unseated`: its reader only watches. */
+export const isUnseated = (view: { me?: PlayerId }): boolean => view.me === NOBODY;
+
 type MarkCity = Pick<CityView, 'id' | 'owner' | 'original_capital' | 'original_capital_of'>;
 
 /** The mark for a city, or null when it is not an original capital (a replacement capital gets none). */
@@ -42,11 +50,18 @@ export function capitalMark(view: MarkView, city: MarkCity): CapitalMark | null 
 /** "Switzerland's", "Mongols'". */
 const possessive = (name: string) => (name.endsWith('s') ? `${name}'` : `${name}'s`);
 
+type NameView = Pick<PlayerView, 'players'> & Partial<Pick<PlayerView, 'team' | 'diplomacy'>>;
+
+/** The empire's name, or "an unknown empire" before this seat has met it. Someone who only watches knows them all. */
+const founderName = (view: NameView & { me?: PlayerId }, id: PlayerId): string =>
+  isUnseated(view) || !view.diplomacy ? empireOfPlayer(view, id) : empireIfMet(view as PlayerView, id);
+
 /** The one plain line every surface prints for a mark. */
-export function capitalLine(view: Pick<MarkView, 'players'>, mark: CapitalMark): string {
+export function capitalLine(view: NameView & { me?: PlayerId }, mark: CapitalMark): string {
   if (mark.own) return 'Your original capital. A rival scores 1 VP while it holds it.';
-  const empire = empireOfPlayer(view, mark.founder);
+  const empire = founderName(view, mark.founder).replace(/^an /, 'An ');
   if (mark.teammate) return `Your teammate's original capital (${empire}). A rival scores 1 VP while it holds it.`;
+  if (isUnseated(view)) return `${possessive(empire)} original capital. A rival scores 1 VP while it holds it.`;
   if (mark.scored === 'you') return `${possessive(empire)} original capital. You score 1 VP while you hold it.`;
   if (mark.scored === 'teammate') return `${possessive(empire)} original capital. Your teammate scores 1 VP while holding it.`;
   return `${possessive(empire)} original capital. Hold it to score 1 VP.`;
@@ -78,10 +93,10 @@ export function replacementKickerLine(view: Pick<PlayerView, 'cities'>, city: Ci
 }
 
 /** Tile-card line for a replacement capital; null for any other city. */
-export function replacementTileLine(view: Pick<PlayerView, 'cities' | 'players' | 'me'>, city: CityView): string | null {
+export function replacementTileLine(view: Pick<PlayerView, 'cities' | 'me'> & NameView, city: CityView): string | null {
   if (!isReplacementCapital(city)) return null;
   const original = originalOf(view, city.owner);
   if (!original) return 'Capturing it scores no VP: it is not an original capital.';
-  const whose = city.owner === view.me ? 'your' : possessive(empireOfPlayer(view, city.owner));
+  const whose = city.owner === view.me ? 'your' : possessive(founderName(view, city.owner));
   return `Capturing it scores no VP: ${whose} original capital is ${original.name}.`;
 }

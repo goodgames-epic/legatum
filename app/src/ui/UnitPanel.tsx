@@ -1,5 +1,7 @@
 import { recordLine } from '../battleRecord';
-import { classRule, siegeNote } from '../unitNotes';
+import { possessiveName } from '../plural';
+import { unseated } from '../capitalMark';
+import { classRule, siegeNote, sightSentence } from '../unitNotes';
 import { cleanUnitName, unitNameDraftOk, unitNameFits } from '../promotionChoices';
 import { RecordTally } from './TallyMarks';
 import { ownerName } from '../barbarians';
@@ -11,7 +13,8 @@ import type { Faction, Order, PlayerView, UnitKind, UnitView } from '../types';
 import { UNSUPPLIED_STRENGTH_PERCENT } from '../resources';
 import { improvementName } from '../improvements';
 import { ignoresRoughTerrain } from '../path';
-import { MovePips, movesSentence } from './MovePips';
+import { MovePips } from './MovePips';
+import { movesSentence } from '../moveWords';
 import { ARTILLERY_HEADLINE, builtInSiege, canAutoExplore, firesIndirect, CLASS_NAME, attacksInMelee, eraName, HARRYING_HEADLINE, isHorseMounted, minCityGap, RULES, ignoresWounds, unitClass, unitEraTier } from '../data';
 import { occupationLead, occupationNote } from './forecastWarnings';
 import { toggleAutoExploreSelected, toggleMoveSelected, cancelSelected, disbandSelected, foundCitySelected, pillageSelected, promoteUnit, renameUnit, sleepSelected, healSelected, skipSelected, toggleRangedMode, toggleAutoFireSelected } from '../commands';
@@ -51,7 +54,9 @@ import { useUnitCard } from './unitCardModel';
 export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) {
   const { scroll, overflow } = useScrollHint();
   useLayoutEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; }, [unit.id, scroll]);
-  const { mode, mine, over, strengthKey, barbarianStrengthKey, onlyBarbarianStrength, onWater, canFortify, closed, owner, cityHere, roadOwner, onRoad, moves, moveBonus, level, idleLoss, fullStrength, teammate, exploring, campaignCity, campaignName, joinCampaign, pending, pendingPromote, veteranName, canRename, standing, stats, bow, madeBy, fromLabel, col, veteran, retiring, locked, cityFire, doomed, lastShot, upgradeSavesIt, status, broken, why, gold, siegeGold, upgrade, fireLine, siegeBlocked, movePrimary, canFound, readyToFound, foundBlocked, coloniaHere, foundLabel, healBlocked, healOffered, healForecastText, healReasonId, lead, primaryImprovement } = useUnitCard(unit, view);
+  const { quiet, mode, observerActive, mine, over, strengthKey, barbarianStrengthKey, onlyBarbarianStrength, onWater, onHills, canFortify, closed, owner, cityHere, roadOwner, onRoad, moves, moveBonus, level, idleLoss, fullStrength, teammate, exploring, campaignCity, campaignName, joinCampaign, pending, pendingPromote, veteranName, canRename, standing, stats, bow, madeBy, fromLabel, col, veteran, retiring, locked, cityFire, doomed, lastShot, upgradeSavesIt, status, broken, why, gold, siegeGold, upgrade, fireLine, siegeBlocked, movePrimary, canFound, readyToFound, foundBlocked, coloniaHere, foundLabel, healBlocked, healOffered, healForecastText, healReasonId, lead, primaryImprovement } = useUnitCard(unit, view);
+  // The disabled Found City button gives its own reason, so the Colonia line above it doesn't repeat it.
+  const foundOffered = canFound && mine && !over && campaignCity === null && !doomed;
   const improvements = <UnitImprovements unit={unit} view={view} check={upgrade} primary={primaryImprovement}
     pending={pending?.type} gold={gold} siegeGold={siegeGold} siegeBlocker={siegeBlocked} noSiege={doomed} />;
 
@@ -68,6 +73,7 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
       tip="Choose a tile on the map. Your route and combat forecast appear before you click. Esc cancels targeting. You can also right-click a destination, or drag from the unit to plot a path." />
   );
 
+  const rangedBeside = !locked && unit.ranged > 0 && lead !== 'ranged', rangedBlocked = closed || onWater;
   const rangedAction = (primary: boolean) => (
     <Action label="Ranged Attack" primary={primary} disabled={closed || onWater} reason={closed ? "Leave closed foreign territory before attacking" : onWater ? "Embarked units cannot make ranged attacks" : undefined} hotkey="R" active={mode === 'ranged' || pending?.type === 'RangedAttack'} onClick={toggleRangedMode} tip={bow ? `Shoot a target ${unit.range === 1 ? 'next to' : `within ${unit.range} tiles of`} this ${fromLabel}, from where it stands: no return fire, and it never moves. A shot cannot take a city. Right-click the target instead to charge it. One order a turn.` : `Pick a target within ${unit.range} tiles. Only if the unit doesn't move this turn.`} />);
   return (
@@ -76,40 +82,43 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
         <UnitBadge unit={unit} faction={madeBy} />
         <div className="up-title">
           <div className="up-kind" title={fromLabel}>{fromLabel}</div>
-          {(veteranName || canRename) && (
-            <VeteranNameRow unitId={unit.id} name={veteranName} canRename={canRename} />
-          )}
-          <div className="up-owner">
-            <PlayerBadge id={unit.owner} /> {ownerName(view, unit.owner)}
-            {teammate && <span className="muted"> · teammate</span>}
-            {unitClass(unit.kind as UnitKind) && <> · <Tip content={<ClassTip kind={unit.kind as UnitKind} bow={bow} />} className="up-class">{CLASS_NAME[unitClass(unit.kind as UnitKind)!]}</Tip></>}
-            {unit.military && <> · <Tip content={`${eraName(unitEra(unit.kind as UnitKind))} era. Every military unit shows this numeral on its base, so you can tell newer units from older ones on the map.`} className="up-era"><EraTab era={unitEra(unit.kind as UnitKind)} /></Tip></>}
+          {veteranName && <VeteranNameRow unitId={unit.id} name={veteranName} canRename={canRename} />}
+          <div className="up-line">
+            <div className="up-owner">
+              <PlayerBadge id={unit.owner} /> {ownerName(observerActive ? unseated(view) : view, unit.owner)}
+              {teammate && <span className="muted"> · teammate</span>}
+              {unitClass(unit.kind as UnitKind) && <> · <Tip content={<ClassTip kind={unit.kind as UnitKind} bow={bow} />} className="up-class">{CLASS_NAME[unitClass(unit.kind as UnitKind)!]}</Tip></>}
+              {unit.military && <> · <Tip content={`${eraName(unitEra(unit.kind as UnitKind))} era. Every military unit shows this numeral on its base, so you can tell newer units from older ones on the map.`} className="up-era"><EraTab era={unitEra(unit.kind as UnitKind)} /></Tip></>}
+            </div>
+            {!veteranName && canRename && <VeteranNameRow unitId={unit.id} canRename />}
           </div>
           {cityHere && <p className="up-city" data-testid="unit-open-city">In {cityHere.name}<span aria-hidden="true"> · </span><button className="link" onClick={() => { useGame.getState().select({ kind: 'city', id: cityHere.id }); feel.select(); }}>Open city</button></p>}
-          {unit.military && <PromotionLine unit={unit} faction={owner?.faction} />}
-          {(unit.promotions?.length ?? 0) > 0 && (
-            <div className="up-perks" data-testid="unit-veteran-perks">
-              {unit.promotions!.map((perk) => (
-                <Tip key={perk} as="span" className="up-perk-pill" content={`${perkName(perk)}: ${perkSummary(perk)}. Kept when it upgrades.`}>
-                  <Star size={9} /> {perkName(perk)}
-                </Tip>
-              ))}
-            </div>
-          )}
+          <div className="up-line">
+            {unit.military && <PromotionLine unit={unit} faction={owner?.faction} />}
+            {(unit.promotions?.length ?? 0) > 0 && (
+              <div className="up-perks" data-testid="unit-veteran-perks">
+                {unit.promotions!.map((perk) => (
+                  <Tip key={perk} as="span" className="up-perk-pill" content={`${perkName(perk)}: ${perkSummary(perk)}. Kept when it upgrades.`}>
+                    <Star size={9} /> {perkName(perk)}
+                  </Tip>
+                ))}
+              </div>
+            )}
+          </div>
           {mine && unit.military && recordLine(unit.record) && (
             <p className="up-record" data-testid="unit-battle-record">
               <Tip as="span" content="A unit's third promotion earns a name from this record."><RecordTally record={unit.record} /></Tip>
             </p>
           )}
-          {mine && isColoniaFounder(view, unit.id) && <p className="up-colonia" data-testid="unit-colonia"><Icon name="goal-colonia" size={14} /> Can found your Colonia Victrix{coloniaHere ? ' here' : ''} (+{factionGoalVp('Rome')} VP){coloniaHere ? '' : coloniaSiteKnown(view) === false ? `. No site known yet: it must be within ${COLONIA_REACH} tiles of a rival's land.` : ': gilt rings on the Settle lens mark the sites'}</p>}
+          {mine && isColoniaFounder(view, unit.id) && <p className="up-colonia" data-testid="unit-colonia"><Icon name="goal-colonia" size={14} /> Can found your Colonia Victrix{coloniaHere ? ' here' : ''} (+{factionGoalVp('Rome')} VP){coloniaHere ? '' : unit.hp < 100 ? (foundOffered ? '' : ' once at full health') : coloniaSiteKnown(view) === false ? `. No site known yet: it must be within ${COLONIA_REACH} tiles of a rival's land.` : ': gilt rings on the Settle lens mark the sites'}</p>}
         </div>
-        {status && <div className={`up-status ${broken ? 'bad' : pending ? 'pending' : exploring || campaignName || unit.goto || standing ? 'standing' : ''}`}><Amounts text={status} />{broken && ' · won’t resolve'}</div>}
+        {status && <div className={`up-status ${broken ? 'bad' : pending ? 'pending' : exploring || campaignName || unit.goto || standing || quiet ? 'standing' : ''}`}><Amounts text={status} />{broken && ' · won’t resolve'}</div>}
         {locked && <p className="up-status-why up-lock" data-testid="occupation-lock"><Icon name="mark-lock" size={14} className="ui-mark" /> {occupationLead(view, unit)}</p>}
         {locked && <p className="up-status-why up-lock-note" data-testid="occupation-lock-note">{occupationNote(view, unit)}</p>}
         {broken && <p className="up-status-why" data-testid="unit-order-error">{why}</p>}
         {cityFire && <p className="up-status-why up-city-fire" role={doomed ? 'alert' : undefined} data-testid="unit-city-fire"><Icon name="ui-alert" size={12} className="ui-mark" /> {fireLine}</p>}
         {unit.unsupplied && <p className="up-status-why up-unsupplied" data-testid="unit-unsupplied"><Icon name="ui-alert" size={12} className="ui-mark" /> Idle: you are short of {unit.unsupplied}. It fights {UNSUPPLIED_STRENGTH_PERCENT}% weaker until supply returns.</p>}
-        {onRoad && <p className="up-status-why road" data-testid="open-road-note"><Icon name="building-yamrelaystation" size={14} /> The open road: {ownerName(view, roadOwner!)}’s Yam Relay Station lets every empire cross their land at Peace. If the Hall changes hands this land closes behind you.</p>}
+        {onRoad && <p className="up-status-why road" data-testid="open-road-note"><Icon name="building-yamrelaystation" size={14} /> The open road: {possessiveName(ownerName(view, roadOwner!))} Yam Relay Station lets every empire cross their land at Peace. If the Station changes hands this land closes behind you.</p>}
         {unit.military && unit.fortify > 0 && <Tip className="up-resting" content="Resting military units gain +3 defence per full turn without moving or fighting, up to +6. Movement or combat clears it.">Resting defence +{unit.fortify}</Tip>}
       </div>
       <div className="unit-panel-body" ref={scroll} tabIndex={overflow ? 0 : undefined} role="region" aria-label="Unit details and actions">
@@ -133,7 +142,7 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
           </>
         )}
         {mine && unit.sight != null && (
-          <Tip content={`How far this unit sees: ${unit.sight} tiles. Hills give +1 sight and see over Forest and Hills. Mountains still block.`} className="up-stat">
+          <Tip content={onHills ? `${sightSentence(unit.sight, true)} From here it sees over Forest and Hills.` : `Sees ${unit.sight} tiles. On Hills it sees 1 more, and over Forest and Hills.`} className="up-stat">
             <span className="lbl"><RingMedallion icon="effect-insight" tone="neutral" size={22} />Sight</span>
             <b>{unit.sight}</b>
           </Tip>
@@ -163,8 +172,8 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
           {/* A doomed unit (city fire destroys it before anyone moves) is offered no orders: none could save it. */}
           {!doomed && <>
           {unit.kind === 'Scout' && exploreAction}
-          {canFound && (
-            <Action label={foundLabel} hotkey="B" primary={lead === 'found'} active={pending?.type === 'FoundCity'} onClick={foundCitySelected}
+          {foundOffered && (
+            <Action label={foundLabel} hotkey="B" primary={lead === 'found' && !quiet} active={pending?.type === 'FoundCity'} onClick={foundCitySelected}
               disabled={!!foundBlocked} reason={foundBlocked ?? undefined}
               tip={coloniaHere ? `${COLONIA_SITE_LEAD} This veteran is used up.` : unit.kind === 'Settler' ? `Found a city here, on land you or nobody owns. Cities need ${minCityGap(owner?.faction ?? 'Athens', view.rule_experiments)} tiles between them.` : `Found a city here and consume this level-${unit.level} veteran. Fighting happens first: if this unit is wounded or killed, the city does not appear, and a surviving unit stays. A Legionary starts the city at population 2.`} />
           )}
@@ -189,9 +198,10 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
             );
           })()}
           {lead === 'ranged' && rangedAction(true)}
-          <div className="unit-movement-actions">{moveAction}{unit.kind !== 'Scout' && exploreAction}</div>
+          {/* A shot that isn't the lead sits with Move: one row in short windows. Blocked, it keeps a row for its reason. */}
+          <div className="unit-movement-actions">{moveAction}{unit.kind !== 'Scout' && exploreAction}{rangedBeside && !rangedBlocked && rangedAction(false)}</div>
           {joinCampaign && <Action label={joinCampaign.label} icon="mark-campaign" onClick={joinCampaign.run} tip={joinCampaign.tip} />}
-          {!locked && unit.ranged > 0 && lead !== 'ranged' && rangedAction(false)}
+          {rangedBeside && rangedBlocked && rangedAction(false)}
           {!locked && unit.ranged > 0 && view.cities.some((c) => c.owner === view.me && c.pos.q === unit.pos.q && c.pos.r === unit.pos.r) && (
             <Action label={standing === 'AutoFire' ? 'Stop auto-fire' : 'Auto-fire from city'} icon="mark-autofire" hotkey="V"
               active={standing === 'AutoFire' || pending?.type === 'SetAutoFire' && pending.enabled}
@@ -214,7 +224,7 @@ export function UnitPanel({ unit, view }: { unit: UnitView; view: PlayerView }) 
           </div>
           </>}
           {/* ...except its last shot, which lands together with the city's fire: it leads unless an upgrade saves the unit. */}
-          {lastShot && rangedAction(!primaryImprovement)}
+          {lastShot && rangedAction(!primaryImprovement && !quiet)}
           {/* Siege can't save a doomed unit, and Upgrade only when the upgraded unit survives the shot (#1632 item 20). */}
           {!primaryImprovement && (!doomed || upgradeSavesIt) && improvements}
           {veteran && <RetireAction unit={unit} view={view} retiring={retiring} blocker={veteran.blocker} />}
@@ -258,17 +268,17 @@ function RetireAction({ unit, view, retiring, blocker }: { unit: UnitView; view:
   const reason = blocker && (agoge
     ? <>{blocker.split(':')[0]}. The map marks the cities where he can retire. <button className="link" onClick={() => jumpTo(agoge.pos)}>Show on map</button></>
     : 'Build an Agoge first: veterans retire in a city that has one.');
-  return <Action label={goal.unitAction ?? 'Retire this veteran'} active={retiring} disabled={!!blocker && !retiring} reason={retiring ? undefined : reason ?? undefined}
+  return <div className="unit-retire"><Action label={goal.unitAction ?? 'Retire this veteran'} active={retiring} disabled={!!blocker && !retiring} reason={retiring ? undefined : reason ?? undefined}
     onClick={() => (retiring ? editOrders((o) => clearRetire(o, unit.id)) : set({ goalDialog: 'RetireVeteran', goalDialogUnit: unit.id }))}
     summary={retiring ? 'Leaves the army for good when the turn ends. Choose it again to cancel.' : blocker ? undefined : `${r.retired + 1} of ${r.target} toward ${goal.name} (+${vp} VP when the last is retired).`}
     tip={<>
       <p>{goal.name}: retire {r.target} veterans (promotion level {r.level} or higher) in a city with an Agoge. Each leaves your army for good; the {vp} VP is kept once the last is retired.</p>
       <p>{r.retired} of {r.target} retired so far.</p>
-    </>} />;
+    </>} /></div>;
 }
 
 /** Level-3+ veteran name display and minimal inline rename control (strictly plain text). */
-export function VeteranNameRow({ unitId, name, canRename }: { unitId: number; name: string | null; canRename: boolean }) {
+export function VeteranNameRow({ unitId, name, canRename }: { unitId: number; name?: string | null; canRename: boolean }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(name ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -290,10 +300,16 @@ export function VeteranNameRow({ unitId, name, canRename }: { unitId: number; na
     setEditing(true);
   };
 
+  // The field goes as the edit ends: hand its focus to the map, not the page.
+  const finish = () => {
+    setEditing(false);
+    document.querySelector<HTMLElement>('[data-game-map]')?.focus({ preventScroll: true });
+  };
+
   const commit = () => {
     const cleaned = cleanUnitName(draft);
     if (unitNameFits(cleaned)) renameUnit(unitId, cleaned);
-    setEditing(false);
+    finish();
   };
 
   if (editing && canRename) {
@@ -318,8 +334,8 @@ export function VeteranNameRow({ unitId, name, canRename }: { unitId: number; na
             e.stopPropagation();
             if (e.key === 'Escape') {
               e.preventDefault();
-              setEditing(false);
               setDraft(name ?? '');
+              finish();
             }
           }}
         />

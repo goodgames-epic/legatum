@@ -1,13 +1,14 @@
 /** One-time lessons for useful optional controls, independent of the Hard AI's chosen orders. */
 import { cityAutomationFocus, isExploring } from '../automation';
-import { improvementName, isGrow, isHorseMounted, isNoGoldPlayer, itemKey, itemName, siegeExplained, SIEGE_USES_IRON, unitClass } from '../data';
+import { improvementName, isGrow, isHorseMounted, isNoGoldPlayer, itemKey, itemName, siegeExplained, unitClass } from '../data';
 import { siegeTier } from '../combat';
 import { dealsOn } from '../deals';
 import { empireTitle, headNameIfMet } from '../empires';
-import { coalitionTarget, joinButtonLabel, pactAgainst } from '../rivalWin';
-import { tombWorking } from '../goalCities';
+import { withThe } from '../resources';
+import { coalitionTarget, DECLARE_AND_JOIN, joinButtonLabel, pactAgainst } from '../rivalWin';
+import { tombOnAfterOrders } from '../goalCities';
 import { airRestingHeal, airState, airTurnsToHeal, reconBlocker } from '../airWing';
-import { upgradeCheck } from './UnitImprovements';
+import { siegeBlocker, upgradeCheck } from './UnitImprovements';
 import { pendingSpend } from './productionPurchases';
 import { isThreat, unqueuedTeams } from '../diplomacy';
 import { distance, hexEq, tileIndex } from '../hex';
@@ -103,16 +104,16 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
   // A runaway leader: the race panel's strip under its row offers to join the empires already fighting it.
   if (!ctx.selection && !ctx.placingBuild && available('coalition')) {
     const rival = coalitionTarget(v);
-    // Only while the strip shows Join the coalition: no War on them queued yet, and some ally has no diplomacy order from you.
-    // Only while that button reads Join the coalition (`joinButtonLabel`): a member, one already pledged or blocked from
-    // joining sees Declare War and offer an Alliance there instead, so this lesson waits.
-    const joinLabel = !!rival && joinButtonLabel(v, rival.team, unqueuedTeams(v, ctx.orders, rival.offers.map((o) => o.team)), ctx.orders) === 'Join the coalition';
+    // Only while the strip shows Declare War and join: no War on them queued yet, and some ally has no diplomacy order from
+    // you. Only while that button reads so (`joinButtonLabel`): a member, one already pledged or blocked from joining sees
+    // Declare War and offer an Alliance there instead, so this lesson waits.
+    const joinLabel = !!rival && joinButtonLabel(v, rival.team, unqueuedTeams(v, ctx.orders, rival.offers.map((o) => o.team)), ctx.orders) === DECLARE_AND_JOIN;
     if (rival && joinLabel && rival.declare && 'action' in rival.declare && !ctx.orders.some((o) => o.type === 'DeclareWar' && o.against === rival.team)
       && unqueuedTeams(v, ctx.orders, rival.offers.map((o) => o.team)).length > 0) {
       const people = headNameIfMet(v, rival.team).replace(/^the /, 'The ');
       return lesson('coalition', `Join the coalition against ${headNameIfMet(v, rival.team)}`,
-        `${people} are pulling ahead. Join the coalition to declare War on them and offer an Alliance to everyone already fighting them.`,
-        [{ instruction: ctx.touch ? 'Open the Victory race, then tap Join the coalition.' : 'Click Join the coalition under their row in the Victory race.', target: control('coalition') }], 0);
+        `${people} are pulling ahead. Declare War and join: it declares War on them, offers an Alliance to everyone already fighting them, and joins the coalition.`,
+        [{ instruction: ctx.touch ? `Open the Victory race, then tap ${DECLARE_AND_JOIN}.` : `Click ${DECLARE_AND_JOIN} under their row in the Victory race.`, target: control('coalition') }], 0);
     }
     // Nobody to ally with yet: Join the coalition is a pledge to the pact (rules 97), shown while you may still join.
     const pact = rival ? pactAgainst(v, rival.team) : null;
@@ -201,7 +202,7 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
         { instruction: ctx.touch ? 'Tap Automate. Tap it again to take control.' : 'Click Automate. Press I again to take control.', key: ctx.touch ? undefined : 'I', target: control('automate') }],
       ctx.selection?.kind === 'city' && ctx.selection.id === city.id ? 1 : 0);
   }
-  if (!ctx.placingBuild && faction === 'Egypt' && available('egyptGrow') && v.turn >= 4 && !tombWorking(v)) {
+  if (!ctx.placingBuild && faction === 'Egypt' && available('egyptGrow') && v.turn >= 4 && !tombOnAfterOrders(v, ctx.orders)) {
     const egyptCity = cities.find((c) => {
       const d = c.detail;
       if (!d || c.population > 2 || d.resistance > 0 || c.occupation_lock != null) return false;
@@ -215,7 +216,7 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
       return !ctx.selection || (ctx.selection.kind === 'city' && ctx.selection.id === c.id);
     });
     if (egyptCity) return lesson('egyptGrow', `Grow ${egyptCity.name}`,
-      'Your Egyptian cities don\'t grow while building. Switch a city to Grow when you want more population and tiles.',
+      'An Egyptian city puts its surplus Food into what it builds. Switch it to Grow when you want more population and tiles.',
       [
         { instruction: `${click} ${egyptCity.name}.`, target: { kind: 'tile', hex: egyptCity.pos } },
         { instruction: `${click} Grow instead.`, target: control('egyptGrow') },
@@ -263,7 +264,7 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
   const metRival = v.diplomacy?.met?.find((team) =>
     team !== v.team && v.players.some((p) => p.team === team && p.alive));
   if (!ctx.selection && metRival != null && available('diplomacy')) {
-    const rivalName = empireTitle(v, metRival);
+    const rivalName = withThe(empireTitle(v, metRival));
     const noGold = isNoGoldPlayer(v) || teamHasNoGold(metRival);
     const why = dealsOn(v)
       ? (noGold
@@ -286,7 +287,7 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
     const dealRival = v.diplomacy?.met?.find((team) =>
       team !== v.team && v.players.some((p) => p.team === team && p.alive) && dealKindsFor(team).length > 0);
     if (dealRival != null) {
-      const rivalName = empireTitle(v, dealRival);
+      const rivalName = withThe(empireTitle(v, dealRival));
       const peaceOnly = dealKindsFor(dealRival).every((k) => k === 'Peace');
       const members = v.players.filter((p) => p.team === dealRival && p.alive);
       const canQuote = !!ctx.canSuggestDeal && members.length > 0 && members.every((p) => !p.is_human);
@@ -302,8 +303,8 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
             : 'Offer Open Borders, an Alliance, or strategic resources in Diplomacy.')
         : canQuote
         ? (peaceOnly
-            ? 'Offer Peace with Gold or Gold a turn on either side. Press What would it take? to see the price they accept.'
-            : 'Offer Open Borders or an Alliance with Gold or Gold a turn on either side. Press What would it take? to see the price they accept.')
+            ? 'Offer Peace, with Gold if you like. If you can pay their price, What would it take? fills it in.'
+            : 'Offer Open Borders or an Alliance, with Gold if you like. If you can pay their price, What would it take? fills it in.')
         : 'Offer a treaty with Gold or Gold a turn on either side.';
       return lesson('deals', `Negotiate deals with ${rivalName}`, why, [{ instruction, target: control('rivalRow', String(dealRival)) }], 0);
     }
@@ -382,12 +383,11 @@ export function discoverySuggestion(ctx: AdvisorContext, seen: readonly string[]
         [{ instruction: `${click} Upgrade to ${itemName({ kind: 'Unit', unit: upgrade.to }, faction)}.`, key: ctx.touch ? undefined : 'U', target: control('upgrade') }], 0);
     }
   }
-  if (selected && available('siege') && unit.siege_offer && !unit.siege_offer.blocker && !cityFireIsLethal(v, unit)) {
+  if (selected && available('siege') && unit.siege_offer && !cityFireIsLethal(v, unit)) {
     const balance = pendingSpend(v, ctx.orders, ctx.errors ?? []).available({ type: 'UpgradeSiege', unit: unit.id }, ctx.orders.length);
-    const iron = (v.supply?.find((s) => s.resource === 'Iron')?.spare ?? 0) - (balance.supply.get('Iron') ?? 0);
-    if ((unit.siege_offer.price.total <= 0 || balance.gold >= unit.siege_offer.price.total) && (!SIEGE_USES_IRON || iron > 0)) return lesson('siege', 'Equip Siege',
+    if (!siegeBlocker(unit, v, balance.gold, balance.supply)) return lesson('siege', 'Equip Siege',
       siegeExplained(Math.max(1, siegeTier(v.research.known))),
-      [{ instruction: `${click} Siege under Improve.`, target: control('siege') }], 0);
+      [{ instruction: `${click} Siege.`, target: control('siege') }], 0);
   }
   if (selected && available('harrying') && isHorseMounted(unit.kind) && unit.occupation_lock == null) {
     const reach = reachTiles(v, unit);

@@ -755,6 +755,13 @@ fn trade_resource_lease_transfers_for_thirty_turns_and_idles_users_on_expiry() {
     assert_eq!(resources::supplied(&s, PlayerId(0), Resource::Iron), 0);
     assert_eq!(resources::supplied(&s, PlayerId(1), Resource::Iron), 2);
     assert_eq!(resources::spare(&s, PlayerId(1), Resource::Iron, None), 2);
+    // P0 still holds the deposit: the refusal blames the lease, and a Mine there would help.
+    assert_eq!(
+        resources::shortage::<String>(&s, PlayerId(0), Resource::Iron, None).as_deref(),
+        Some(
+            "Needs 1 Iron: all your Iron is leased out. Bring another Iron deposit inside your borders, or build a Mine on one for +1 Iron."
+        )
+    );
 
     // View privacy & supply breakdown lines.
     let v0 = player_view(&s, PlayerId(0));
@@ -924,7 +931,14 @@ fn resource_lease_validation_checks_reveal_spare_and_cumulative_overcommit() {
 
     // Revealed by proposer only (not recipient) is refused.
     s.player_mut(PlayerId(0)).techs.insert(TechId::IronWorking);
-    assert!(errors(&s, 0, std::slice::from_ref(&offer))[0].contains("has not revealed Iron"));
+    for (faction, says) in [
+        (legatum_core::Faction::Rome, "Rome has not revealed Iron"),
+        (legatum_core::Faction::Celts, "Celts have not revealed Iron"),
+    ] {
+        s.player_mut(PlayerId(1)).faction = faction;
+        let refused = errors(&s, 0, std::slice::from_ref(&offer)).remove(0);
+        assert!(refused.contains(says), "{refused}");
+    }
 
     // Both reveal Iron: non-strategic resource is refused.
     s.player_mut(PlayerId(1)).techs.insert(TechId::IronWorking);

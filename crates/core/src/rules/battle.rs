@@ -88,59 +88,33 @@ pub fn siege_cover(state: &GameState, u: &crate::state::Unit) -> u8 {
     data::siege_cover(u.kind, u.siege.then(|| &state.player(u.owner).techs))
 }
 
-fn unit_defense_on(
-    state: &GameState,
-    u: &crate::state::Unit,
-    terrain: Terrain,
-    in_city: bool,
-    fortify: i32,
-) -> Breakdown {
+/// `u` as it stands in the true state.
+fn fighter<'a>(state: &GameState, u: &'a crate::state::Unit) -> combat::Fighter<'a> {
     let off = state.setup.rule_experiments.faction_rules_off;
     let faction = state.player(u.owner).faction;
     let made_by = state.made_by(u);
-    let mut strength = combat::unit_defense_strength_for_rules(
+    combat::Fighter {
         off,
         faction,
         made_by,
-        u.kind,
-        u.hp,
-        terrain,
-        fortify,
-        promotion::level_for_rules(off, faction, u.xp),
-    );
-    combat::add_defense_perk_bonuses(
-        &mut strength,
-        off,
-        faction,
-        made_by,
-        u.kind,
-        &u.promotions,
-        terrain,
-        in_city,
-    );
-    combat::add_phalanx_rules(
-        &mut strength,
-        off,
-        made_by,
-        u.kind,
-        has_phalanx_neighbour(state, u),
-    );
-    combat::add_cossack_homeland_bonus_rules(
-        &mut strength,
-        off,
-        faction,
-        made_by,
-        u.kind,
-        combat::in_or_adjacent_own_territory(state, u.owner, u.pos),
-    );
-    crate::resources::add_unsupplied(
-        &mut strength,
-        made_by,
-        u.kind,
-        false,
-        crate::resources::unit_unsupplied(state, u),
-    );
-    strength
+        kind: u.kind,
+        hp: u.hp,
+        level: promotion::level_for_rules(off, faction, u.xp),
+        promotions: &u.promotions,
+        phalanx: has_phalanx_neighbour(state, u),
+        homeland: data::is_cossack_rules(off, made_by, u.kind)
+            && combat::in_or_adjacent_own_territory(state, u.owner, u.pos),
+        unsupplied: crate::resources::unit_unsupplied(state, u),
+        barbarian: u.owner.is_barbarian(),
+    }
+}
+
+/// The terrain at `pos` and whether a city stands there.
+fn ground(state: &GameState, pos: Hex) -> (Terrain, bool) {
+    (
+        state.map.get(pos).map_or(Terrain::Plains, |t| t.terrain),
+        state.city_at(pos).is_some(),
+    )
 }
 
 /// Plan a fight against the current (snapshot) state. Does not change anything.
@@ -178,208 +152,49 @@ fn plan_fight_inner(
     defender_leaving: bool,
     defend_on: Option<(Terrain, bool)>,
 ) -> Fight {
-    let level = |u: &crate::state::Unit| {
-        promotion::level_for_rules(
-            state.setup.rule_experiments.faction_rules_off,
-            state.player(u.owner).faction,
-            u.xp,
-        )
-    };
     let a = &state.units[&attacker];
-    let target_wounded = match target {
-        Target::Unit(d) => state.units[&d].hp < data::UNIT_HP,
-        Target::City(_) => false,
-    };
-    let mut attacker_strength = combat::attack_strength_rules(
-        state.setup.rule_experiments.faction_rules_off,
-        state.player(a.owner).faction,
-        state.made_by(a),
-        a.kind,
-        a.hp,
-        level(a),
-        kind == FightKind::Ranged,
-        kind == FightKind::Meeting,
-        has_phalanx_neighbour(state, a),
-        crate::resources::unit_unsupplied(state, a),
-        matches!(target, Target::City(_)),
-    );
-    combat::add_attack_perk_bonuses(
-        &mut attacker_strength,
-        state.setup.rule_experiments.faction_rules_off,
-        state.player(a.owner).faction,
-        state.made_by(a),
-        a.kind,
-        &a.promotions,
-        kind == FightKind::Ranged,
-        matches!(target, Target::City(_)),
-        target_wounded,
-    );
-    let attacker_terrain = state.map.get(a.pos).map_or(Terrain::Plains, |t| t.terrain);
-    combat::add_warakaq_hills_bonus_rules(
-        &mut attacker_strength,
-        state.setup.rule_experiments.faction_rules_off,
-        state.made_by(a),
-        a.kind,
-        kind == FightKind::Ranged,
-        attacker_terrain,
-    );
-    let rules = state.setup.rule_experiments;
-    combat::add_cossack_homeland_bonus_rules(
-        &mut attacker_strength,
-        rules.faction_rules_off,
-        state.player(a.owner).faction,
-        state.made_by(a),
-        a.kind,
-        combat::in_or_adjacent_own_territory(state, a.owner, a.pos),
-    );
+    let shot = kind == FightKind::Ranged;
     let covered = siege_cover(state, a);
-    crate::campaigns::add_prepared_bonus(
-        &mut attacker_strength,
-        state.setup.rule_experiments.faction_rules_off,
-        state.player(a.owner).faction,
-        state.made_by(a),
-        a.kind,
-        kind == FightKind::Ranged,
-        a.prepared,
-    );
-    if let Target::Unit(d) = target {
-        let d_unit = &state.units[&d];
-        combat::add_fight_class_bonus_rules(
-            &mut attacker_strength,
-            state.setup.rule_experiments.faction_rules_off,
-            state.made_by(a),
-            a.kind,
-            d_unit.kind,
-            true,
-            kind == FightKind::Ranged,
-        );
-        combat::add_rome_barbarian_bonus_rules(
-            &mut attacker_strength,
-            state.setup.rule_experiments.faction_rules_off,
-            state.player(a.owner).faction,
-            state.made_by(a),
-            a.kind,
-            kind == FightKind::Ranged,
-            d_unit.owner.is_barbarian(),
-        );
-    }
-    let (at, mut defender_strength) = match target {
+    let us = fighter(state, a);
+    let (at, foe, defender_strength) = match target {
         Target::Unit(d) => {
             let d = &state.units[&d];
-            let strength = match kind {
-                FightKind::Meeting => combat::unit_meeting_strength_for_rules(
-                    state.setup.rule_experiments.faction_rules_off,
-                    state.player(d.owner).faction,
-                    state.made_by(d),
-                    d.kind,
-                    d.hp,
-                    level(d),
-                ),
-                _ => {
-                    let (terrain, in_city) = defend_on.unwrap_or_else(|| {
-                        (
-                            state.map.get(d.pos).map_or(Terrain::Plains, |t| t.terrain),
-                            state.city_at(d.pos).is_some(),
-                        )
-                    });
-                    unit_defense_on(
-                        state,
-                        d,
-                        terrain,
-                        in_city,
-                        if defender_leaving || defend_on.is_some() {
-                            0
-                        } else {
-                            d.fortify
-                        },
-                    )
-                }
+            let foe = fighter(state, d);
+            let strength = if kind == FightKind::Meeting {
+                foe.meet(&us)
+            } else {
+                let (terrain, in_city) = defend_on.unwrap_or_else(|| ground(state, d.pos));
+                let fortify = if defender_leaving || defend_on.is_some() {
+                    0
+                } else {
+                    d.fortify
+                };
+                foe.defend::<true>(terrain, in_city, fortify, Some((&us, shot)))
             };
-            let mut strength = strength;
-            if kind == FightKind::Meeting {
-                combat::add_attack_perk_bonuses(
-                    &mut strength,
-                    state.setup.rule_experiments.faction_rules_off,
-                    state.player(d.owner).faction,
-                    state.made_by(d),
-                    d.kind,
-                    &d.promotions,
-                    false,
-                    false,
-                    a.hp < data::UNIT_HP,
-                );
-                combat::add_phalanx_rules(
-                    &mut strength,
-                    state.setup.rule_experiments.faction_rules_off,
-                    state.made_by(d),
-                    d.kind,
-                    has_phalanx_neighbour(state, d),
-                );
-                combat::add_cossack_homeland_bonus_rules(
-                    &mut strength,
-                    state.setup.rule_experiments.faction_rules_off,
-                    state.player(d.owner).faction,
-                    state.made_by(d),
-                    d.kind,
-                    combat::in_or_adjacent_own_territory(state, d.owner, d.pos),
-                );
-                crate::resources::add_unsupplied(
-                    &mut strength,
-                    state.made_by(d),
-                    d.kind,
-                    false,
-                    crate::resources::unit_unsupplied(state, d),
-                );
-            }
-            (d.pos, strength)
+            (d.pos, Some(foe), strength)
         }
         Target::City(c) => {
             let c = &state.cities[&c];
-            (
-                c.pos,
-                combat::city_defense_vs(
-                    rules,
-                    state.player(c.owner).faction,
-                    c.population,
-                    c.wall_tier(),
-                    covered,
-                    c.hp,
-                    state.era_of(c.owner),
-                ),
-            )
+            let strength = combat::city_defense_vs(
+                state.setup.rule_experiments,
+                state.player(c.owner).faction,
+                c.population,
+                c.wall_tier(),
+                covered,
+                c.hp,
+                state.era_of(c.owner),
+            );
+            (c.pos, None, strength)
         }
     };
-    if kind == FightKind::Melee {
-        combat::add_river_crossing_penalty_rules(
-            &mut attacker_strength,
-            state.setup.rule_experiments.faction_rules_off,
-            state.made_by(a),
-            a.kind,
-            false,
-            state.map.has_river_between(a.pos, at),
-        );
-    }
-    if let Target::Unit(d) = target {
-        let d_unit = &state.units[&d];
-        combat::add_fight_class_bonus_rules(
-            &mut defender_strength,
-            state.setup.rule_experiments.faction_rules_off,
-            state.made_by(d_unit),
-            d_unit.kind,
-            a.kind,
-            false,
-            kind == FightKind::Ranged,
-        );
-        combat::add_rome_barbarian_bonus_rules(
-            &mut defender_strength,
-            state.setup.rule_experiments.faction_rules_off,
-            state.player(d_unit.owner).faction,
-            state.made_by(d_unit),
-            d_unit.kind,
-            false,
-            a.owner.is_barbarian(),
-        );
-    }
+    let attacker_strength = us.attack::<true>(combat::Attack {
+        ranged: shot,
+        from: ground(state, a.pos).0,
+        across_river: kind == FightKind::Melee && state.map.has_river_between(a.pos, at),
+        prepared: a.prepared,
+        city: foe.is_none(),
+        foe: foe.as_ref(),
+    });
     let (attacker_roll, mut defender_roll) = rolls();
     let normal_damage = combat::damage(
         attacker_strength.total,
@@ -433,18 +248,20 @@ pub fn apply_fights(
     events: &mut Vec<Event>,
 ) -> BTreeSet<UnitId> {
     let carry = carried_damage(state, fights, &BTreeSet::new(), &BTreeMap::new());
-    apply_stage(state, fights, &[], &carry, events)
+    let mut owned = fights.to_vec();
+    apply_stage(state, &mut owned, &mut [], &carry, events)
 }
 
 /// [`apply_fights`] for a movement round: `carry` is what [`carried_damage`] planned for the
-/// round (it already skips a garrison stepping off its tile).
-pub fn apply_movement_fights(
+/// round (it already skips a garrison stepping off its tile). Moves `Breakdown::parts` directly
+/// into events while preserving `Breakdown::total` and all other `Fight` fields for the caller.
+pub(crate) fn apply_movement_fights_mut(
     state: &mut GameState,
-    fights: &[Fight],
+    fights: &mut [Fight],
     carry: &Carry,
     events: &mut Vec<Event>,
 ) -> BTreeSet<UnitId> {
-    apply_stage(state, fights, &[], carry, events)
+    apply_stage(state, fights, &mut [], carry, events)
 }
 
 /// What the hits of a stage on a city tile do beyond the target they were aimed at.
@@ -700,7 +517,10 @@ pub fn soak(state: &GameState, unit: UnitId, attackers: &[UnitId], terrain: Terr
             hp * 1000 / i64::from(hit.max(1))
         })
         .min()
-        .unwrap_or_else(|| hp * i64::from(unit_defense_on(state, u, terrain, true, 0).total))
+        .unwrap_or_else(|| {
+            let alone = fighter(state, u).defend::<false>(terrain, true, 0, None);
+            hp * i64::from(alone.total)
+        })
 }
 
 /// Take a city's Walls down: every building of the Walls line goes, the level is 0 and the bar's
@@ -849,18 +669,16 @@ fn split_counterattacks(state: &GameState, fights: &mut [Fight], events: &[Event
 /// fires; multiple cities may choose the same lowest-HP target. Cities earn no XP.
 fn apply_stage(
     state: &mut GameState,
-    fights: &[Fight],
-    shots: &[CityShot],
+    fights: &mut [Fight],
+    shots: &mut [CityShot],
     carry: &Carry,
     events: &mut Vec<Event>,
 ) -> BTreeSet<UnitId> {
     let stage_start = events.len();
-    let mut fights = fights.to_vec();
-    split_counterattacks(state, &mut fights, events, carry);
+    split_counterattacks(state, fights, events, carry);
     for (index, share) in &carry.hit {
         fights[*index].damage_to_defender = *share;
     }
-    let fights = fights.as_slice();
     let extra: Vec<_> = shots.iter().map(|s| (s.unit, s.damage)).collect();
     let mut unit_damage: BTreeMap<UnitId, i32> = BTreeMap::new();
     // Per city: (Walls bar, HP) as the stage's hits land in order (`combat::city_hit`), the
@@ -873,7 +691,7 @@ fn apply_stage(
     // Fights that bombard earn no XP, even when an earlier shot of the same volley emptied the
     // city (the XP plan reads the stage-start HP).
     let mut bombarding: BTreeSet<usize> = BTreeSet::new();
-    for s in shots {
+    for s in shots.iter() {
         *unit_damage.entry(s.unit).or_default() += s.damage;
     }
     for (index, f) in fights.iter().enumerate() {
@@ -955,7 +773,7 @@ fn apply_stage(
     }
 
     // Snapshot identities for events before anything is removed.
-    for (index, f) in fights.iter().enumerate() {
+    for (index, f) in fights.iter_mut().enumerate() {
         let a = &state.units[&f.attacker];
         let (defender, defender_hp_after) = match f.target {
             Target::Unit(d) => {
@@ -986,8 +804,14 @@ fn apply_stage(
             defender,
             at: f.at,
             attacker_at: Some(a.pos),
-            attacker_strength: f.attacker_strength.clone(),
-            defender_strength: f.defender_strength.clone(),
+            attacker_strength: Breakdown {
+                total: f.attacker_strength.total,
+                parts: std::mem::take(&mut f.attacker_strength.parts),
+            },
+            defender_strength: Breakdown {
+                total: f.defender_strength.total,
+                parts: std::mem::take(&mut f.defender_strength.parts),
+            },
             damage_to_attacker: f.damage_to_attacker,
             // A city reports what the hit took off its Walls bar, plus the rest of the hit at
             // full rate (unchanged when no Walls stood).
@@ -1021,7 +845,7 @@ fn apply_stage(
         });
     }
 
-    for s in shots {
+    for s in shots.iter_mut() {
         let city = &state.cities[&s.city];
         let unit = &state.units[&s.unit];
         events.push(Event::Battle {
@@ -1034,8 +858,14 @@ fn apply_stage(
             },
             at: unit.pos,
             attacker_at: Some(city.pos),
-            attacker_strength: s.attack.clone(),
-            defender_strength: s.defense.clone(),
+            attacker_strength: Breakdown {
+                total: s.attack.total,
+                parts: std::mem::take(&mut s.attack.parts),
+            },
+            defender_strength: Breakdown {
+                total: s.defense.total,
+                parts: std::mem::take(&mut s.defense.parts),
+            },
             damage_to_attacker: 0,
             damage_to_defender: s.damage,
             attacker_roll: s.roll,
@@ -1066,7 +896,6 @@ fn apply_stage(
     for (id, owner, kind, pos) in military_dead {
         let chained = carry.relief.get(&id).map(|_| stage_start);
         let pos = carry.relief.get(&id).copied().unwrap_or(pos);
-        heal_sparta_killers(state, events, id, owner, kind, pos, chained);
         flower_wars(state, events, id, owner, kind, pos, stage_start, chained);
     }
     promotion::grant_xp(state, &xp, events);
@@ -1194,75 +1023,6 @@ fn flower_wars(
     }
 }
 
-fn heal_sparta_killers(
-    state: &mut GameState,
-    events: &mut Vec<Event>,
-    victim_id: UnitId,
-    victim_owner: PlayerId,
-    victim_kind: UnitKind,
-    victim_at: Hex,
-    chained: Option<usize>,
-) {
-    let participants = kill_participants(events, victim_id, victim_owner, victim_at, 0, chained);
-    let mut active: Vec<_> = participants
-        .into_iter()
-        .filter(|id| {
-            state.units.get(id).is_some_and(|u| {
-                u.hp > 0
-                    && u.owner != victim_owner
-                    && data::unit_class(u.kind) == Some(UnitClass::Melee)
-                    && state.player(u.owner).faction == Faction::Sparta
-                    && !state
-                        .setup
-                        .rule_experiments
-                        .rule_off(FactionRule::SpartaKillHeal)
-            })
-        })
-        .collect();
-    let mut remaining = 100;
-    let mut healed = BTreeMap::<PlayerId, i32>::new();
-    let mut healers = BTreeMap::<PlayerId, BTreeSet<UnitId>>::new();
-    while remaining > 0 && !active.is_empty() {
-        let share = (remaining / active.len() as i32).max(1);
-        let mut next = Vec::new();
-        for id in active {
-            if remaining == 0 {
-                break;
-            }
-            let u = state.units.get_mut(&id).expect("living participant");
-            let amount = share.min(remaining).min(data::UNIT_HP - u.hp);
-            u.hp += amount;
-            remaining -= amount;
-            *healed.entry(u.owner).or_default() += amount;
-            if amount > 0 {
-                healers.entry(u.owner).or_default().insert(id);
-            }
-            if u.hp < data::UNIT_HP {
-                next.push(id);
-            }
-        }
-        active = next;
-    }
-    for (player, hp_healed) in healed {
-        if hp_healed > 0 {
-            let healer_kinds = healers
-                .get(&player)
-                .into_iter()
-                .flatten()
-                .map(|id| state.units[id].kind)
-                .collect();
-            events.push(Event::SpartaKillHeal {
-                player,
-                unit: victim_id,
-                victim_owner,
-                unit_kind: victim_kind,
-                hp_healed,
-                healer_kinds,
-            });
-        }
-    }
-}
-
 /// An attacker is seen by the team it attacked for one planning turn, even when it stands out
 /// of that team's sight (`Unit::attack_revealed_to`). Planned from the stage's snapshot.
 fn record_attack_reveals(state: &mut GameState, fights: &[Fight]) {
@@ -1365,7 +1125,7 @@ fn ranged_reach(
             stats.range
         ));
     }
-    check_visible(state, player, target, vision)?;
+    check_visible_from(state, player, Some(u.pos), target, vision)?;
     if !los::ranged_clear_with_tech(
         u.kind,
         if u.owner.is_barbarian() {
@@ -1421,12 +1181,25 @@ pub fn check_visible(
     target: Hex,
     vision: &mut Option<BitSet>,
 ) -> Result<(), String> {
+    check_visible_from(state, player, None, target, vision)
+}
+
+fn check_visible_from(
+    state: &GameState,
+    player: PlayerId,
+    unit_pos: Option<Hex>,
+    target: Hex,
+    vision: &mut Option<BitSet>,
+) -> Result<(), String> {
     let idx = state
         .map
         .index(target)
         .ok_or_else(|| "target is off the map".to_string())?;
-    let seen =
-        vision.get_or_insert_with(|| visibility::visible_tiles(state, state.team_of(player)));
+    let team = state.team_of(player);
+    if vision.is_none() && visibility::quick_unit_sees(state, unit_pos, team, target) {
+        return Ok(());
+    }
+    let seen = vision.get_or_insert_with(|| visibility::visible_tiles(state, team));
     if seen.get(idx) {
         Ok(())
     } else {
@@ -1498,7 +1271,7 @@ fn held_city(state: &GameState, unit: UnitId, target: Target) -> Option<CityId> 
 /// at, exactly as an unheld shot at an empty fallen city would have (no damage). A city that
 /// changed hands or is no longer hostile is left alone.
 pub fn release_held_shots(state: &mut GameState, held: &[HeldShot], events: &mut Vec<Event>) {
-    let fights: Vec<Fight> = held
+    let mut fights: Vec<Fight> = held
         .iter()
         .filter(|h| state.units.contains_key(&h.attacker))
         .filter(|h| {
@@ -1517,7 +1290,7 @@ pub fn release_held_shots(state: &mut GameState, held: &[HeldShot], events: &mut
         return;
     }
     let carry = carried_damage(state, &fights, &BTreeSet::new(), &BTreeMap::new());
-    apply_stage(state, &fights, &[], &carry, events);
+    apply_stage(state, &mut fights, &mut [], &carry, events);
 }
 
 /// Phase 2: every ranged attack is planned from the same snapshot, then all damage is applied
@@ -1573,20 +1346,29 @@ pub fn resolve_ranged(
             combat::city_can_fire(data::has_building(&c.buildings, BuildingKind::Walls), c.hp)
         };
         for city in state.cities.values().filter(fires) {
-            let v = vision
-                .entry(state.team_of(city.owner))
-                .or_default()
-                .get_or_insert_with(|| visibility::visible_tiles(state, state.team_of(city.owner)));
-            let target = state
+            let mut candidates: Vec<&crate::state::Unit> = state
                 .units
                 .values()
                 .filter(|u| {
                     is_military(u.kind)
-                        && is_threat(state, city.owner, u.owner)
                         && (1..=2).contains(&city.pos.distance(u.pos))
-                        && state.map.index(u.pos).is_some_and(|i| v.get(i))
+                        && is_threat(state, city.owner, u.owner)
                 })
-                .min_by_key(|u| (u.hp, u.id));
+                .collect();
+            if candidates.is_empty() {
+                continue;
+            }
+            candidates.sort_by_key(|u| (u.hp, u.id));
+            let team = state.team_of(city.owner);
+            let target = candidates.into_iter().find(|u| {
+                let slot = vision.entry(team).or_default();
+                if slot.is_none() && visibility::quick_unit_sees(state, Some(city.pos), team, u.pos)
+                {
+                    return true;
+                }
+                let v = slot.get_or_insert_with(|| visibility::visible_tiles(state, team));
+                state.map.index(u.pos).is_some_and(|i| v.get(i))
+            });
             let Some(u) = target else { continue };
             let attack = combat::city_defense_for_rules(
                 state.setup.rule_experiments,
@@ -1597,52 +1379,8 @@ pub fn resolve_ranged(
                 city.hp,
                 state.era_of(city.owner),
             );
-            let mut defense = combat::unit_defense_strength_for_rules(
-                state.setup.rule_experiments.faction_rules_off,
-                state.player(u.owner).faction,
-                state.made_by(u),
-                u.kind,
-                u.hp,
-                state.map.get(u.pos).map_or(Terrain::Plains, |t| t.terrain),
-                u.fortify,
-                promotion::level_for_rules(
-                    state.setup.rule_experiments.faction_rules_off,
-                    state.player(u.owner).faction,
-                    u.xp,
-                ),
-            );
-            combat::add_defense_perk_bonuses(
-                &mut defense,
-                state.setup.rule_experiments.faction_rules_off,
-                state.player(u.owner).faction,
-                state.made_by(u),
-                u.kind,
-                &u.promotions,
-                state.map.get(u.pos).map_or(Terrain::Plains, |t| t.terrain),
-                state.city_at(u.pos).is_some(),
-            );
-            combat::add_phalanx_rules(
-                &mut defense,
-                state.setup.rule_experiments.faction_rules_off,
-                state.made_by(u),
-                u.kind,
-                has_phalanx_neighbour(state, u),
-            );
-            combat::add_cossack_homeland_bonus_rules(
-                &mut defense,
-                state.setup.rule_experiments.faction_rules_off,
-                state.player(u.owner).faction,
-                state.made_by(u),
-                u.kind,
-                combat::in_or_adjacent_own_territory(state, u.owner, u.pos),
-            );
-            crate::resources::add_unsupplied(
-                &mut defense,
-                state.made_by(u),
-                u.kind,
-                false,
-                crate::resources::unit_unsupplied(state, u),
-            );
+            let (terrain, in_city) = ground(state, u.pos);
+            let defense = fighter(state, u).defend::<true>(terrain, in_city, u.fortify, None);
             let roll = ROLL_MIN;
             let damage = combat::damage(attack.total, defense.total, roll);
             shots.push(CityShot {
@@ -1656,7 +1394,7 @@ pub fn resolve_ranged(
         }
     }
     let carry = carried_damage(state, &fights, &BTreeSet::new(), &BTreeMap::new());
-    apply_stage(state, &fights, &shots, &carry, events);
+    apply_stage(state, &mut fights, &mut shots, &carry, events);
     super::bombard::destroy_camps(state, &camps, events);
     let shooters = fights.iter().map(|f| f.attacker);
     for id in shooters
@@ -1859,7 +1597,7 @@ fn capture_one(state: &mut GameState, city: CityId, captor: PlayerId, events: &m
         && !state
             .setup
             .rule_experiments
-            .rule_off(FactionRule::SpartaKillHeal);
+            .rule_off(FactionRule::SpartaCaptureHeal);
     // The Mongols never have Walls (rules 57): a city they take loses its whole Walls line.
     let slight_walls = data::never_walls(
         state.setup.rule_experiments.faction_rules_off,
@@ -2453,161 +2191,21 @@ mod tests {
     }
 
     #[test]
-    fn sparta_overflow_kill_of_a_garrison_shares_the_heal_among_the_city_attackers() {
-        // Nobody attacked the garrison itself: the city absorbed the hits and the excess
-        // killed it. Everyone who damaged the city tile shares the 100 HP.
-        let mut s = game(&[0, 1]);
-        s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-        let c = city(&mut s, 1, hex(5, 3), 2);
-        s.cities.get_mut(&c).unwrap().hp = 1;
-        let g = unit(&mut s, 1, UnitKind::Spearman, hex(5, 3));
-        s.units.get_mut(&g).unwrap().hp = 1;
-        let a = unit(&mut s, 0, UnitKind::Spearman, hex(4, 3));
-        let b = unit(&mut s, 0, UnitKind::Spearman, hex(5, 2));
-        let bystander = unit(&mut s, 0, UnitKind::Spearman, hex(4, 4));
-        for id in [a, b, bystander] {
-            s.units.get_mut(&id).unwrap().hp = 40;
-        }
-        let fights: Vec<_> = [a, b]
-            .into_iter()
-            .map(|id| {
-                let mut f = plan_fight(&s, 1, id, Target::City(c), FightKind::Melee);
-                f.damage_to_defender = 30;
-                f.damage_to_attacker = 0;
-                f
-            })
-            .collect();
-        let mut events = Vec::new();
-        apply_fights(&mut s, &fights, &mut events);
-        assert!(!s.units.contains_key(&g), "overflow killed the garrison");
-        assert_eq!((s.units[&a].hp, s.units[&b].hp), (90, 90));
-        assert_eq!(
-            s.units[&bystander].hp, 40,
-            "only those who hit the city tile heal"
-        );
-        let healed: i32 = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::SpartaKillHeal { hp_healed, .. } => Some(*hp_healed),
-                _ => None,
-            })
-            .sum();
-        assert_eq!(healed, 100);
-        // The report names who healed (#2160): both city attackers, not the bystander.
-        let kinds: Vec<UnitKind> = events
-            .iter()
-            .flat_map(|e| match e {
-                Event::SpartaKillHeal { healer_kinds, .. } => healer_kinds.clone(),
-                _ => Vec::new(),
-            })
-            .collect();
-        assert_eq!(kinds, vec![s.units[&a].kind, s.units[&b].kind]);
-    }
-
-    #[test]
-    fn sparta_mutual_kill_removes_both_before_any_healing() {
+    fn sparta_unit_kills_do_not_heal() {
         let mut s = game(&[0, 1]);
         s.player_mut(PlayerId(0)).faction = Faction::Sparta;
         let attacker = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
         let victim = unit(&mut s, 1, UnitKind::Spearman, hex(4, 3));
-        s.units.get_mut(&attacker).unwrap().hp = 10;
+        s.units.get_mut(&attacker).unwrap().hp = 40;
         s.units.get_mut(&victim).unwrap().hp = 10;
-        let fight = forced_hit(&s, attacker, victim, 10, 10);
-        let mut events = Vec::new();
-        apply_fights(&mut s, &[fight], &mut events);
-        assert!(!s.units.contains_key(&attacker));
-        assert!(!s.units.contains_key(&victim));
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, Event::SpartaKillHeal { .. }))
-        );
-    }
-
-    #[test]
-    fn sparta_scout_kill_heals_solo_survivor_up_to_one_hundred() {
-        let mut s = game(&[0, 1]);
-        s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-        let attacker = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
-        let victim = unit(&mut s, 1, UnitKind::Scout, hex(4, 3));
-        s.units.get_mut(&attacker).unwrap().hp = 1;
-        s.units.get_mut(&victim).unwrap().hp = 10;
-        let mut events = Vec::new();
         let fight = forced_hit(&s, attacker, victim, 10, 0);
-        apply_fights(&mut s, &[fight], &mut events);
-        assert_eq!(s.units[&attacker].hp, 100);
-        assert_eq!(s.player(PlayerId(0)).gold, 0);
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::SpartaKillHeal { hp_healed: 99, healer_kinds, .. } if healer_kinds == &[UnitKind::Spearman]))
-        );
-    }
-
-    #[test]
-    fn sparta_ranged_hit_does_not_share_kill_heal_with_melee_finisher() {
-        let mut s = game(&[0, 1]);
-        s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-        let shooter = unit(&mut s, 0, UnitKind::Archer, hex(2, 3));
-        let spearman = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
-        let victim = unit(&mut s, 1, UnitKind::Spearman, hex(4, 3));
-        s.units.get_mut(&shooter).unwrap().hp = 40;
-        s.units.get_mut(&spearman).unwrap().hp = 40;
-        s.units.get_mut(&victim).unwrap().hp = 30;
         let mut events = Vec::new();
-        let mut shot = plan_fight(&s, 0, shooter, Target::Unit(victim), FightKind::Ranged);
-        shot.damage_to_defender = 20;
-        shot.damage_to_attacker = 0;
-        apply_fights(&mut s, &[shot], &mut events);
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, Event::SpartaKillHeal { .. }))
-        );
-        let blow = forced_hit(&s, spearman, victim, 10, 0);
-        apply_fights(&mut s, &[blow], &mut events);
+        apply_fights(&mut s, &[fight], &mut events);
         assert!(!s.units.contains_key(&victim));
         assert_eq!(
-            (s.units[&shooter].hp, s.units[&spearman].hp),
-            (40, 100),
-            "only the melee unit heals; ranged archers do not"
+            s.units[&attacker].hp, 40,
+            "rules 165 (#2303): killing a unit no longer heals Spartan melee units"
         );
-    }
-
-    #[test]
-    fn sparta_kill_heal_is_strictly_melee_class() {
-        for (kind, should_heal) in [
-            (UnitKind::Spearman, true),
-            (UnitKind::Phalangite, true),
-            (UnitKind::Horseman, false),
-            (UnitKind::Tank, false),
-            (UnitKind::Archer, false),
-            (UnitKind::Artillery, false),
-            (UnitKind::Scout, false),
-        ] {
-            let mut s = game(&[0, 1]);
-            s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-            let attacker = unit(&mut s, 0, kind, hex(3, 3));
-            let victim = unit(&mut s, 1, UnitKind::Spearman, hex(4, 3));
-            s.units.get_mut(&attacker).unwrap().hp = 40;
-            s.units.get_mut(&victim).unwrap().hp = 10;
-            let fight = forced_hit(&s, attacker, victim, 10, 0);
-            let mut events = Vec::new();
-            apply_fights(&mut s, &[fight], &mut events);
-            assert!(!s.units.contains_key(&victim));
-            let expected_hp = if should_heal { 100 } else { 40 };
-            assert_eq!(
-                s.units[&attacker].hp, expected_hp,
-                "Sparta kill heal for {kind:?}"
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .any(|e| matches!(e, Event::SpartaKillHeal { .. })),
-                should_heal,
-                "SpartaKillHeal event for {kind:?}"
-            );
-        }
     }
 
     #[test]
@@ -2637,63 +2235,6 @@ mod tests {
                 ..
             }
         )));
-    }
-
-    #[test]
-    fn non_sparta_kills_heal_nobody() {
-        let mut s = game(&[0, 1]);
-        let attacker = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
-        let victim = unit(&mut s, 1, UnitKind::Spearman, hex(4, 3));
-        s.units.get_mut(&attacker).unwrap().hp = 40;
-        s.units.get_mut(&victim).unwrap().hp = 10;
-        let mut events = Vec::new();
-        let fight = forced_hit(&s, attacker, victim, 10, 0);
-        apply_fights(&mut s, &[fight], &mut events);
-        assert!(!s.units.contains_key(&victim));
-        assert_eq!(
-            s.units[&attacker].hp, 40,
-            "only Spartan units heal by killing"
-        );
-    }
-
-    #[test]
-    fn sparta_three_way_kill_splits_and_water_fills_by_unit_id() {
-        for starting_hp in [[1, 1, 1], [99, 1, 1]] {
-            let mut s = game(&[0, 1]);
-            s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-            let attackers = [hex(3, 3), hex(3, 4), hex(4, 4)]
-                .map(|pos| unit(&mut s, 0, UnitKind::Spearman, pos));
-            let victim = unit(&mut s, 1, UnitKind::Scout, hex(4, 3));
-            s.units.get_mut(&victim).unwrap().hp = 30;
-            for (id, hp) in attackers.iter().zip(starting_hp) {
-                s.units.get_mut(id).unwrap().hp = hp;
-            }
-            let fights: Vec<_> = attackers
-                .iter()
-                .map(|&id| forced_hit(&s, id, victim, 10, 0))
-                .collect();
-            let mut events = Vec::new();
-            apply_fights(&mut s, &fights, &mut events);
-            let actual = attackers.map(|id| s.units[&id].hp);
-            assert_eq!(
-                actual,
-                if starting_hp[0] == 1 {
-                    [35, 34, 34]
-                } else {
-                    [100, 51, 50]
-                }
-            );
-            assert_eq!(
-                events
-                    .iter()
-                    .filter_map(|e| match e {
-                        Event::SpartaKillHeal { hp_healed, .. } => Some(*hp_healed),
-                        _ => None,
-                    })
-                    .sum::<i32>(),
-                100
-            );
-        }
     }
 
     #[test]
@@ -3864,24 +3405,10 @@ mod tests {
     }
 
     #[test]
-    fn sparta_kill_heal_off_heals_neither_kills_nor_captures() {
+    fn sparta_capture_heal_off_heals_no_captures() {
         let mut s = game(&[0, 1]);
-        s.setup.rule_experiments = off(FactionRule::SpartaKillHeal);
+        s.setup.rule_experiments = off(FactionRule::SpartaCaptureHeal);
         s.player_mut(PlayerId(0)).faction = Faction::Sparta;
-        let attacker = unit(&mut s, 0, UnitKind::Spearman, hex(3, 3));
-        let victim = unit(&mut s, 1, UnitKind::Scout, hex(4, 3));
-        s.units.get_mut(&attacker).unwrap().hp = 1;
-        s.units.get_mut(&victim).unwrap().hp = 10;
-        let mut events = Vec::new();
-        let fight = forced_hit(&s, attacker, victim, 10, 0);
-        apply_fights(&mut s, &[fight], &mut events);
-        assert_eq!(s.units[&attacker].hp, 1, "no kill heal");
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, Event::SpartaKillHeal { .. }))
-        );
-
         s.player_mut(PlayerId(1)).faction = Faction::India;
         let city_id = city(&mut s, 1, hex(5, 5), 3);
         city(&mut s, 1, hex(9, 5), 3);

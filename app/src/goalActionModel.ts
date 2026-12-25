@@ -3,10 +3,11 @@
 // panel's row and GoalActionDialog); the phone as a This turn row and a plate (mobile/sheets/GoalPlate.tsx).
 // No markup and no store here: every number comes from the view, the wording of the goal from `FACTION_GOAL`.
 import { FACTION_GOAL, RULES, SWARM_GOAL, factionGoalVp, itemName, type FactionGoal } from './data';
-import { empireOfPlayer } from './empires';
+import { empireIfMet } from './empires';
 import { pendingAction, pendingRetire, retireEntry, setAction } from './goalActions';
 import { tombBlockerPhrase } from './goalCities';
 import { clearUnitOrder } from './orders';
+import { empireHolds } from './resources';
 import type { Faction, GoalCityView, Hex, Order, PlayerView, UnitId } from './types';
 
 export type GoalKind = 'Swarm' | 'Sakoku' | 'Broadcast' | 'CallTheWild' | 'Tomb' | 'ScorchedEarth';
@@ -107,11 +108,11 @@ export function goalDialogOrder(view: PlayerView, dialog: GoalDialog, unit: Unit
       edit: (o) => setAction(o, { action: 'Tomb', build: dialog === 'Tomb' }) };
   }
   if (dialog === 'Sakoku' || dialog === 'SakokuReopen') {
-    return { message: dialog === 'Sakoku' ? 'Sakoku is ordered: the country closes when the turn ends' : 'The country is ordered to reopen: it happens when the turn ends',
+    return { message: dialog === 'Sakoku' ? 'Sakoku is ordered: the country closes when the turn ends' : 'The country reopens when the turn ends',
       edit: (o) => setAction(o, { action: 'Sakoku', close: dialog === 'Sakoku' }) };
   }
   const message = dialog === 'Swarm' ? 'The New Fire is ordered: it happens when the turn ends'
-    : dialog === 'ScorchedEarth' ? 'Scorched Earth is ordered: all owned improvements will be destroyed when the turn ends'
+    : dialog === 'ScorchedEarth' ? 'Scorched Earth is ordered: all your tile improvements will be destroyed when the turn ends'
     : dialog === 'Broadcast' ? 'Share the Learning is ordered: it goes out when the turn ends' : 'Raise the Warbands is ordered: camps rise when the turn ends';
   return { message, edit: (o) => setAction(o, { action: dialog }) };
 }
@@ -143,7 +144,7 @@ export function goalRow(view: PlayerView, orders: readonly Order[]): GoalRow | n
   if (standing) {
     const held = standing.holder === view.me;
     return { type: 'standing', icon: goal.icon, goalName: goal.name, vp, held, at: standing.at,
-      line: held ? `It stands in ${standing.name}` : `${empireOfPlayer(view, standing.holder)} holds it in ${standing.name}. Retake the city.` };
+      line: held ? `It stands in ${standing.name}` : `${empireHolds([empireIfMet(view, standing.holder)])} it in ${standing.name}. Retake the city.` };
   }
   const why = st.blocker && !st.ordered ? (st.kind === 'Tomb' ? tombBlockerPhrase(st.blocker) : st.blocker) : null;
   const label = st.kind === 'Sakoku' ? (sakoku?.closed ? 'Reopen the country' : 'Close the country')

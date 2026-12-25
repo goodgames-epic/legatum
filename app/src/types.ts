@@ -491,6 +491,8 @@ export interface ProductionOption {
   supply_need?: Resource | null;
   /** Why it can't start now for lack of that supply, with how to get more. It can still be queued. */
   resource_blocker?: string | null;
+  /** A unit with nowhere to stand (an aircraft: no hangar slot) now, so it waits in the queue. Unlike `buy_block`, no other reason hides it. */
+  no_room?: boolean;
   /** Military upkeep effect of building this now; absent for civilians, buildings and projects. */
   upkeep?: UpkeepPreview | null;
   /** For an Improvement item: its tile and what it adds. */
@@ -785,7 +787,7 @@ export interface TechUnlock {
   min_population?: number;
   /** Core `research::locked_note`: why this faction cannot build the item yet; said in place of the build line and prices. Always null since rules 57 (its one use, the Mongols' Medieval-era Walls, is gone). */
   locked_note?: string | null;
-  cities?: { city: CityId; blocker: string | null; build_turns: number | null; yields_after: CityYields; food_surplus_after: number; turns_to_six_after?: number | null; turns_to_eight_at_gate?: number | null; turns_to_eight_after?: number | null }[];
+  cities?: { city: CityId; blocker: string | null; build_turns: number | null; yields_after: CityYields; food_surplus_after: number; turns_to_six_after?: number | null; turns_to_eight_after?: number | null }[];
 }
 
 /** One queued technology's arrival forecast, in queue order. */
@@ -1067,6 +1069,8 @@ export interface DiplomacyView {
   calls?: WarCall[];
   /** Public: every betrayal still refusing Alliances. */
   betrayals?: Betrayal[];
+  /** [partner, winner]: an Alliance with `partner` costs no upkeep this turn, because one of you is at War with `winner`, a team close to winning. Omitted when none. */
+  upkeep_waivers?: [TeamId, TeamId][];
   exploration?: { native_land: number; borrowed_current: number };
   replies?: { proposal: PeaceProposal; accepted: boolean; effective_turn: number }[];
   queued: { player: PlayerId; order: Order }[];
@@ -1079,6 +1083,8 @@ export interface DiplomacyView {
   peace_cooldowns: { from: TeamId; to: TeamId; retry_turn: number; kind?: TreatyKind }[];
   /** Other teams this team has met (core `DiplomacyView::met`): an Alliance needs contact. */
   met?: TeamId[];
+  /** Set by the app, never by core: teams still not met, on a view that counts a War you are only asked about (`warAttackOutcome`). */
+  strangers?: TeamId[];
   /** Public: every team pair (lower id first) with Open Borders. Omitted when none. */
   open_borders?: [TeamId, TeamId][];
   /** Active Gold-per-turn obligations involving this team. Omitted when none. */
@@ -1666,8 +1672,6 @@ export type Event =
   | { type: 'UnitPromoted'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; level: number; healed: number; at: Hex }
   | { type: 'UnitSpecialized'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; perk: VeteranPerk; at: Hex }
   | { type: 'UnitNamed'; unit: UnitId; owner: PlayerId; unit_kind: UnitKind; name: string; deed: NameDeed; place: string; at: Hex }
-  /** `healer_kinds`: the kind of each of `player`'s units that healed (#2160); absent in older reports. */
-  | { type: 'SpartaKillHeal'; player: PlayerId; unit: UnitId; victim_owner: PlayerId; unit_kind: UnitKind; hp_healed: number; healer_kinds?: UnitKind[] }
   | { type: 'SpartaConquest'; city: CityId; player: PlayerId; units_healed: number }
   | { type: 'OrderFailed'; player: PlayerId; reason: string }
   | { type: 'PlayerEliminated'; player: PlayerId; rebels?: number }
@@ -1709,6 +1713,12 @@ export interface BattleForecast {
   city_hp_percent?: number | null;
   /** An air strike on a city with an Air Defence: the strike is met and does not land (core `forecast::AirDefenceForecast`); absent for a Stealth Bomber, which passes it. */
   air_defence?: AirDefenceForecast;
+  /** Set by the app, not the core (map/targetTags.ts `warForecast`): the city's Air Defence meets another strike of yours, so this one passes it. */
+  air_defence_spent?: true;
+  /** Set by the app beside either of the two above: a teammate's older aircraft in reach could meet the Air Defence first, and the view never shows their orders. */
+  air_defence_teammate?: true;
+  /** Client-side (`warForecast`): what a strike a teammate's may shield does to a fallen city's people if it lands. */
+  landed?: Pick<BattleForecast, 'bombard' | 'spill'>;
   /** Rules 141 (core `forecast::BombardForecast`): a shot or strike on a hostile city at 0 health with nobody in it kills population; on an empty barbarian camp it destroys the camp. */
   bombard?: BombardForecast;
   /** Rules 147: this air strike kills the city's fallen garrison with damage to spare, so it also kills population (core `BattleForecast::spill`). */
@@ -1727,6 +1737,9 @@ export interface BombardForecast {
 export interface AirDefenceForecast {
   interceptor_strength: number;
   striker_strength: number;
+  /** What each strength is made of. */
+  interceptor_parts?: [string, number][];
+  striker_parts?: [string, number][];
   expected_damage_to_attacker: number;
   loss_chance: number;
 }

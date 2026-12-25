@@ -12,7 +12,11 @@ import { TurnReport } from '../ui/TurnReport';
 import { cancelFeedback } from '../feel';
 
 let root: Root, host: HTMLDivElement;
+/** Is the window up to 800 px tall, where the report waits for every card (#2535)? */
+let short = false;
 beforeEach(async () => {
+  short = false;
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: short && query === '(max-height: 800px)', addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   document.body.innerHTML = '';
   host = document.body.appendChild(document.createElement('div'));
@@ -110,12 +114,73 @@ it('holds the report for only the first card, while the later cards and overflow
   expect(host.querySelector('.report')).not.toBeNull();
 });
 
+it('in a short window the report waits for every card, not only the first (#2535)', () => {
+  short = true;
+  useGame.setState({ reportOpen: true });
+  render();
+  for (let shown = 0; shown < 3; shown++) {
+    expect(card()).not.toBeNull();
+    expect(host.querySelector('.report')).toBeNull();
+    act(() => vi.advanceTimersByTime(3500));
+  }
+  expect(card()).toBeNull();
+  expect(host.querySelector('.report')).not.toBeNull();
+});
+
+it.each([['game mobile-game', false], ['game', true]])('a press on the map under "%s" ends the cards; the due report stays: %s (#2535)', (shell, stays) => {
+  useGame.setState({ reportOpen: true });
+  render();
+  const game = document.body.appendChild(document.createElement('div'));
+  game.className = shell;
+  const map = game.appendChild(document.createElement('div'));
+  map.setAttribute('data-game-map', '');
+  act(() => { map.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+  game.remove();
+  expect(card()).toBeNull();
+  expect(useGame.getState().reportOpen).toBe(stays);
+});
+
+it('Turn report pressed while a card holds the report back opens it and ends the cards (#2535)', () => {
+  useGame.setState({ reportOpen: true });
+  render();
+  expect(host.querySelector('.report')).toBeNull();
+  // Its name says what the press does: nothing is open yet.
+  expect(host.querySelector('.last-turn')!.getAttribute('title')).toBe('Open the turn report (L)');
+  click('.last-turn');
+  expect(card()).toBeNull();
+  expect(host.querySelector('.report')).not.toBeNull();
+  click('.last-turn');
+  expect(host.querySelector('.report')).toBeNull();
+});
+
+it.each(['button', 'L'])('%s under a card that waits for the player keeps the card and the waiting report (#2535)', async (way) => {
+  await unlockCelebrationFixture();
+  useGame.setState({ reportOpen: true });
+  render();
+  expect(card()).not.toBeNull();
+  if (way === 'button') click('.last-turn');
+  else act(() => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true })));
+  expect(card()).not.toBeNull();
+  expect(useGame.getState().reportOpen).toBe(true);
+  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(card()).toBeNull();
+  expect(host.querySelector('.report')).not.toBeNull();
+});
+
 it.each(['.moment-effect', '.moment-primary', '.moment-dismiss'])('a tap on %s releases the report immediately without discarding later cards', (selector) => {
   useGame.setState({ reportOpen: true }); render();
   expect(host.querySelector('.report')).toBeNull();
   click(selector);
   expect(host.querySelector('.report')).not.toBeNull();
   expect(card()).not.toBeNull();
+});
+
+it('a press on the card leaves the report held until the tap lands (#2535)', () => {
+  useGame.setState({ reportOpen: true }); render();
+  act(() => void host.querySelector('.moment-primary')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true })));
+  expect(host.querySelector('.report')).toBeNull();
+  click('.moment-primary');
+  expect(host.querySelector('.report')).not.toBeNull();
 });
 
 it.each(['Escape', 'background'])('%s releases the report and interrupts the sequence', (gesture) => {
@@ -467,13 +532,134 @@ describe('the Losses card (#2097)', () => {
       act(() => vi.advanceTimersByTime(t - (t === 10 ? 0 : 10)));
       expect(card()).toBeNull();
     }
+    // Asking for the report while they play keeps it waiting; a second press never cancels it (#2535).
+    click('.last-turn');
+    act(() => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true })));
+    expect(useGame.getState().reportOpen).toBe(true);
+    expect(host.querySelector('.report')).toBeNull();
+    // Nor when an alarm waits behind the fights as well.
+    const told = useGame.getState().report!;
+    act(() => useGame.setState({ report: { ...told, alarms: [[{ events: [] } as never]] } }));
+    click('.last-turn');
+    act(() => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true })));
+    expect(useGame.getState().reportOpen).toBe(true);
+    expect(host.querySelector('.report')).toBeNull();
+    act(() => useGame.setState({ report: told, reportOpen: false }));
     act(() => vi.advanceTimersByTime(plan.total - q.end + 100));
     expect(card()?.textContent).toContain('The buried hoard');
     expect(host.querySelector('.losses-strip')).not.toBeNull();
-    // A replay from the strip leaves the story where it is.
+    const chip = () => host.querySelector('[data-celebrate-delta="gold"]');
+    expect(chip()).not.toBeNull();
+    // A replay from the strip: the story card steps aside for the fight, then the same card comes back for its full time.
+    act(() => vi.advanceTimersByTime(3000));
     click('.losses-strip .btn');
-    expect(useGame.getState().anim!.plan!.queue!.replay).toBe(true);
+    const replay = useGame.getState().anim!.plan!;
+    expect(replay.queue!.replay).toBe(true);
+    expect(card()).toBeNull();
+    act(() => vi.advanceTimersByTime(replay.queue!.end - 50));
+    expect(card()).toBeNull();
+    act(() => vi.advanceTimersByTime(replay.total - replay.queue!.end + 100));
     expect(card()?.textContent).toContain('The buried hoard');
+    // Its Gold chip played once already.
+    expect(chip()).toBeNull();
+    act(() => vi.advanceTimersByTime(4000));
+    expect(card()?.textContent).toContain('The buried hoard');
+    // Skipping the replay brings it back at once.
+    click('.losses-strip .btn');
+    expect(card()).toBeNull();
+    click('.fight-strip-skip');
+    expect(card()?.textContent).toContain('The buried hoard');
+  });
+
+  it('a story first reached during a replay still shows its Gold chip when it appears', async () => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    const anim = useGame.getState().anim!, plan = anim.plan!;
+    useGame.setState({ anim: { ...anim, plan: { ...plan, queue: { ...plan.queue!, replay: true } } } });
+    render();
+    expect(card()).toBeNull();
+    act(() => vi.advanceTimersByTime(plan.total + 100));
+    expect(card()?.textContent).toContain('The buried hoard');
+    expect(host.querySelector('[data-celebrate-delta="gold"]')).not.toBeNull();
+  });
+
+  it.each(['report', 'map'] as const)('a story stepped aside for a replay does not come back once you open the %s', async (what) => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    render();
+    act(() => vi.advanceTimersByTime(useGame.getState().anim!.plan!.total + 100));
+    expect(card()?.textContent).toContain('The buried hoard');
+    click('.losses-strip .btn');
+    const replay = useGame.getState().anim!.plan!;
+    expect(card()).toBeNull();
+    act(() => { what === 'report' ? window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }))
+      : document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
+    expect(useGame.getState().reportOpen).toBe(what === 'report');
+    act(() => vi.advanceTimersByTime(replay.total + 100));
+    expect(host.querySelector('.moment-card:not(.losses-card)')).toBeNull();
+  });
+
+  it('a story stepped aside for a replay does not come back once Return takes you on, and Return still reaches the game', async () => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    render();
+    act(() => vi.advanceTimersByTime(useGame.getState().anim!.plan!.total + 100));
+    click('.losses-strip .btn');
+    const replay = useGame.getState().anim!.plan!;
+    expect(card()).toBeNull();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    act(() => { window.dispatchEvent(enter); });
+    expect(enter.defaultPrevented).toBe(false);
+    act(() => vi.advanceTimersByTime(replay.total + 100));
+    expect(host.querySelector('.moment-card:not(.losses-card)')).toBeNull();
+  });
+
+  it('Return on the fight strip\'s Skip only skips: the story card comes back', async () => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    render();
+    act(() => vi.advanceTimersByTime(useGame.getState().anim!.plan!.total + 100));
+    click('.losses-strip .btn');
+    act(() => vi.advanceTimersByTime(50));
+    const skip = host.querySelector<HTMLButtonElement>('.fight-strip-skip')!;
+    act(() => { skip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); skip.click(); });
+    expect(card()?.textContent).toContain('The buried hoard');
+  });
+
+  it('Esc pressed twice to skip a replay leaves the story card that came back; a later Esc closes it', async () => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    render();
+    act(() => vi.advanceTimersByTime(useGame.getState().anim!.plan!.total + 100));
+    click('.losses-strip .btn');
+    const esc = (init: KeyboardEventInit = {}) => act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init })); });
+    // The first Esc is the fight's (the map skips it); the card is back, and the second press 100 ms on is not for it.
+    esc();
+    act(() => useGame.getState().skipFights());
+    expect(card()?.textContent).toContain('The buried hoard');
+    act(() => vi.advanceTimersByTime(100));
+    esc();
+    expect(card()?.textContent).toContain('The buried hoard');
+    // Nor is a key still held down.
+    act(() => vi.advanceTimersByTime(600));
+    esc({ repeat: true });
+    expect(card()?.textContent).toContain('The buried hoard');
+    esc();
+    expect(host.querySelector('.moment-card:not(.losses-card)')).toBeNull();
+  });
+
+  it('after a replay the losses strip comes back with the story card, not after the fight\'s last marks fade', async () => {
+    const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
+    await lossesCelebrationFixture({ story: true });
+    render();
+    act(() => vi.advanceTimersByTime(useGame.getState().anim!.plan!.total + 100));
+    click('.losses-strip .btn');
+    const replay = useGame.getState().anim!.plan!;
+    expect(replay.total).toBeGreaterThan(replay.queue!.end + 100);
+    expect(host.querySelector('.losses-strip')).toBeNull();
+    act(() => vi.advanceTimersByTime(replay.queue!.end + 50));
+    expect(card()?.textContent).toContain('The buried hoard');
+    expect(host.querySelector('.losses-strip')).not.toBeNull();
   });
 
   it('a skipped queue lets the story start at once', async () => {
@@ -486,7 +672,7 @@ describe('the Losses card (#2097)', () => {
     expect(card()?.textContent).toContain('The buried hoard');
   });
 
-  it('is a one-line notice in the phone shell that opens the turn report on its losses', async () => {
+  it('is a short notice in the phone shell that opens the turn report on its losses', async () => {
     const { lossesCelebrationFixture } = await import('../test/celebrationFixture');
     await lossesCelebrationFixture();
     act(() => root.render(<StrictMode><CelebrationProvider><MomentLane phone={{ draws: () => false, Plate: () => null }} /></CelebrationProvider></StrictMode>));
@@ -494,12 +680,13 @@ describe('the Losses card (#2097)', () => {
     expect(losses()).toBeNull();
     const toast = host.querySelector('[data-testid="losses-toast"]')!;
     expect(toast.textContent).toContain('Lost ');
-    // One line: the title is its own classed element, and that class never wraps (ellipsis, not span:first-of-type).
+    // Its own classed element (not span:first-of-type), cut only after three lines (#2454).
     const title = toast.querySelector('.losses-toast-title')!;
     expect(title.textContent).toMatch(/^Lost /);
     const css = readFileSync(join(__dirname, 'celebrate.css'), 'utf8');
     const rule = css.match(/\.losses-toast-title \{([^}]*)\}/)?.[1] ?? '';
-    expect(rule).toContain('white-space: nowrap'); expect(rule).toContain('text-overflow: ellipsis'); expect(rule).toContain('overflow: hidden');
+    expect(rule).toContain('white-space: normal'); expect(rule).toContain('-webkit-line-clamp: 3'); expect(rule).toContain('overflow: hidden');
+    expect(css).toMatch(/\.losses-toast \{[^}]*min-height: 40px/);
     expect(css).not.toMatch(/losses-toast-open > span:first-of-type/);
     click('.losses-toast-open');
     expect(useGame.getState()).toMatchObject({ reportOpen: true, reportFocus: 'losses' });

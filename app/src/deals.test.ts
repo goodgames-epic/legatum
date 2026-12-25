@@ -45,10 +45,10 @@ describe('deal Gold', () => {
 
   it('forecasts who pays, when, and from which treasury', () => {
     expect(offerGoldForecast(view(120), 0, [])).toBeNull();
-    expect(offerGoldForecast(view(120), 40, [])).toEqual({ tone: 'cost', text: 'You pay 40 Gold when they accept. You have 120 Gold.' });
+    expect(offerGoldForecast(view(120), 40, [])).toEqual({ tone: 'cost', text: 'You pay 40 Gold when they accept.' });
     // Gifts already queued come out of the same treasury.
     expect(offerGoldForecast(view(120), 40, [{ type: 'GiveGold', to: 1, amount: 100 }])).toEqual({
-      tone: 'cost', text: 'You pay 40 Gold when they accept. You have 20 Gold.', error: 'You have 20 Gold, so offer at most 20.' });
+      tone: 'cost', text: 'You pay 40 Gold when they accept.', error: 'You have 20 Gold, so offer at most 20.' });
     // So is Gold promised in another queued offer.
     expect(offerGoldForecast(view(120), 40, [{ type: 'ProposeTreaty', to: 2, kind: 'OpenBorders', gold: 100 }])?.error).toBe('You have 20 Gold, so offer at most 20.');
     expect(freeGold(view(120), [{ type: 'ProposeTreaty', to: 2, kind: 'OpenBorders', gold: -100 }, { type: 'GiveGold', to: 1, amount: 30 }])).toBe(90);
@@ -59,6 +59,8 @@ describe('deal Gold', () => {
     const p = { from: 1, kind: 'Peace' as const };
     expect(incomingOfferHeadline('Sparta', { ...p, gold: 40 })).toBe('Sparta offers Peace and 40 Gold');
     expect(incomingOfferHeadline('Sparta', { ...p, gold: -40 })).toBe('Sparta asks 40 Gold for Peace');
+    expect(incomingOfferHeadline('Mongols', { ...p, gold: 40 })).toBe('The Mongols offer Peace and 40 Gold');
+    expect(incomingOfferHeadline('Rome & Sparta', { ...p, gold: -40 })).toBe('Rome and Sparta ask 40 Gold for Peace');
     expect(incomingOfferHeadline('Sparta', { kind: 'Alliance' })).toBe('Sparta offers an Alliance');
     expect(incomingOfferHeadline('Sparta', { kind: 'OpenBorders', gold: -5 })).toBe('Sparta asks 5 Gold for Open Borders');
     expect(goldForViewer(view(0), { ...p, gold: 40 })).toBe(40);
@@ -130,6 +132,13 @@ describe('report lines', () => {
     const lines = texts([{ type: 'ProposalCreated', proposal: proposal(-40) }]);
     expect(lines[0]).toContain('they ask 40 Gold');
   });
+
+  it('never says "they" for both sides of an offer between two other empires', () => {
+    const [line] = texts([{ type: 'ProposalCreated', proposal: { ...proposal(-40), from: 1, to: 2 } }]);
+    expect(line).toMatch(/ · Sparta asks 40 Gold · answer due by turn \d+$/);
+    const [mongols] = texts([{ type: 'ProposalCreated', proposal: { ...proposal(40), from: 2, to: 1 } }]);
+    expect(mongols).toMatch(/ offers? 40 Gold · answer due by turn \d+$/);
+  });
 });
 
 describe('deal Gold per turn (GPT)', () => {
@@ -153,9 +162,10 @@ describe('deal Gold per turn (GPT)', () => {
     expect(offerGptForecast(view(120, [], 10), 6, [])).toEqual({
       tone: 'cost', text: 'You pay 6 Gold a turn for 30 turns (180 total). You have 10 Gold a turn to spare.',
     });
-    expect(offerGptForecast(view(120, [], 10), 12, [])?.error).toBe(
-      'You have 10 Gold a turn to spare, so offer at most 10.',
-    );
+    // Over the cap the error alone says what is spare: a table that shows both never says it twice.
+    expect(offerGptForecast(view(120, [], 10), 12, [])).toEqual({
+      tone: 'cost', text: 'You pay 12 Gold a turn for 30 turns (360 total).', error: 'You have 10 Gold a turn to spare, so offer at most 10.',
+    });
     expect(offerGptForecast(view(120, [], 0), 5, [])?.error).toBe(
       'You have no spare Gold income to promise.',
     );

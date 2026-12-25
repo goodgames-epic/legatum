@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Event, PlayerView } from '../types';
 import { useGame } from '../store';
 import { ageView } from '../celebrate/ageCardFixture';
+import { rivalEraNotices } from '../rivalNotices';
+import { useLossesShown } from '../celebrate/LossesCard';
 import { EraNotice, rivalPointNotices } from './EraNotice';
 
 const levy: Event = { type: 'EraObjectiveScored', player: 1, era: 3, slot: 0, objective: 'Levy: give up all your Iron for 30 turns', vp: 1, how: 'Gave up all its Iron for 30 turns' };
@@ -51,6 +53,22 @@ describe('rivalPointNotices', () => {
     view.diplomacy = { ...view.diplomacy, met: [2] } as PlayerView['diplomacy'];
     expect(rivalPointNotices([levy], view)[0]).toMatchObject({ unmet: true, title: 'A point for an unknown empire: 6 of 10' });
   });
+
+  it('on a phone, the race label takes "the" too', () => {
+    expect(rivalPointNotices([levy], levied(), 1, { labels: true })[0].title.replace(/\u00a0/g, ' ')).toMatch(/^A point for the Celts\b.*: 6 of 10$/);
+  });
+});
+
+describe('rivalEraNotices', () => {
+  const entered: Event = { type: 'EraEntered', player: 1, era: 4, first: false };
+  it('names a people with "the"', () => {
+    expect(rivalEraNotices([entered], levied(), 1)[0].text).toMatch(/^The Celts\b.* entered the Renaissance era$/);
+  });
+  it('an empire you have not met is not named', () => {
+    const view = levied();
+    view.diplomacy = { ...view.diplomacy, met: [2] } as PlayerView['diplomacy'];
+    expect(rivalEraNotices([entered], view, 1)[0].text).toBe('An unknown empire entered the Renaissance era');
+  });
 });
 
 describe('the banner', () => {
@@ -59,6 +77,7 @@ describe('the banner', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
     useGame.setState(useGame.getInitialState(), true);
+    useLossesShown.setState({ shown: false });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
   });
@@ -82,6 +101,55 @@ describe('the banner', () => {
     act(() => { vi.advanceTimersByTime(9000); });
     expect(banner()).toBeNull();
     expect(host.querySelector('[data-testid="era-notice"]')!.textContent).toContain('entered the Renaissance era');
+  });
+
+  it('waits for the report to close at any width, then runs its full time (#2504)', () => {
+    show([levy, { type: 'EraEntered', player: 2, era: 4, first: false }]);
+    act(() => useGame.setState({ reportOpen: true }));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(banner()).toBeNull();
+    expect(host.querySelector('[data-testid="era-notice"]')).toBeNull();
+    act(() => useGame.setState({ reportOpen: false }));
+    expect(banner()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(8_900); });
+    expect(banner()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(host.querySelector('[data-testid="era-notice"]')).not.toBeNull();
+  });
+
+  it('steps aside while a fight replays, then runs its full time (#2428)', () => {
+    show([levy, { type: 'EraEntered', player: 2, era: 4, first: false }]);
+    expect(banner()).not.toBeNull();
+    const beat = { start: 0, lead: 0, gap: 2000 };
+    const replay = { start: performance.now(), duration: 0, rate: 1, paths: new Map(), plan: { queue: { beats: [beat], start: 0, end: 2000, replay: true } }, moments: null };
+    act(() => useGame.setState({ anim: replay as never }));
+    expect(banner()).toBeNull();
+    act(() => { vi.advanceTimersByTime(1_900); });
+    expect(banner()).toBeNull();
+    expect(host.querySelector('[data-testid="era-notice"]')).toBeNull();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(banner()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(8_800); });
+    expect(banner()).not.toBeNull();
+    // Skipped, the replay is over at once.
+    act(() => useGame.setState({ anim: { ...replay, start: performance.now() } as never }));
+    expect(banner()).toBeNull();
+    act(() => useGame.getState().skipFights());
+    expect(banner()).not.toBeNull();
+  });
+
+  it('waits for the Losses card to close, then runs its full time (#2428)', () => {
+    useLossesShown.setState({ shown: true });
+    show([levy, { type: 'EraEntered', player: 2, era: 4, first: false }]);
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(banner()).toBeNull();
+    expect(host.querySelector('[data-testid="era-notice"]')).toBeNull();
+    act(() => useLossesShown.setState({ shown: false }));
+    expect(banner()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(8_900); });
+    expect(banner()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(host.querySelector('[data-testid="era-notice"]')).not.toBeNull();
   });
 
   it('a click or its close button moves on at once', () => {

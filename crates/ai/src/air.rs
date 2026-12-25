@@ -10,10 +10,12 @@
 //! with a bonus for a kill and for chipping a city whose capture is in play; the forecast supplies
 //! the numbers, so a Bomber prefers soft or dear targets over a wall of armour.
 
+#[cfg(test)]
+use legatum_core::forecast_attack_mode;
 use legatum_core::objectives::Price;
 use legatum_core::orders::Action;
 use legatum_core::{
-    AttackMode, Order, PlayerView, TechId, UnitKind, VeteranPerk, data, forecast_attack_mode,
+    AttackMode, Order, PlayerView, TechId, UnitKind, VeteranPerk, data, forecast_attack_mode_quiet,
 };
 use std::collections::BTreeMap;
 
@@ -31,7 +33,8 @@ type Strike = (
 /// What this empire remembers of its own air strikes (issue 2205). An air strike takes no
 /// return fire, so an aircraft that struck and came back damaged, or did not come back, met
 /// a Fighter on guard near its target.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct AirMemory {
     /// The strikes ordered on `turn`: aircraft, its base, its target, its health then.
     strikes: Option<(u32, Vec<Strike>)>,
@@ -75,12 +78,31 @@ impl AirMemory {
         }
     }
 
-    /// Remember this turn's final strike orders.
+    /// Remember this turn's final strike orders, except those a known Air Defence stops: their
+    /// damage says nothing about a Fighter on guard.
     pub(crate) fn record(&mut self, view: &PlayerView, orders: &[Order]) {
+        // An Air Defence meets one strike a turn, the lowest aircraft id's.
+        let mut met: BTreeMap<legatum_core::Hex, legatum_core::UnitId> = BTreeMap::new();
+        for order in orders {
+            if let Order::AirStrike { plane, target } = order
+                // Not the forecast: `view` is still at Peace with a War declared this turn.
+                && view
+                    .aircraft
+                    .iter()
+                    .any(|a| a.id == *plane && a.kind != UnitKind::StealthBomber)
+                && view
+                    .cities
+                    .iter()
+                    .any(|c| c.pos == *target && c.has_air_defence)
+            {
+                let first = met.entry(*target).or_insert(*plane);
+                *first = (*first).min(*plane);
+            }
+        }
         let strikes = orders
             .iter()
             .filter_map(|o| match o {
-                Order::AirStrike { plane, target } => {
+                Order::AirStrike { plane, target } if met.get(target) != Some(plane) => {
                     let a = view.aircraft.iter().find(|a| a.id == *plane)?;
                     Some((a.id, a.city, *target, a.hp))
                 }
@@ -116,6 +138,8 @@ pub(crate) struct FrontPolicy {
     pub hold: u8,
     /// `air_guard_upgrade`: a Biplane becomes a Fighter at once while that threat exists.
     pub upgrade: bool,
+    /// `air_offense_v2` bit 1 (#2237): split Biplane upgrades into Bombers once minimum Fighters exist.
+    pub bomber_split: bool,
 }
 
 /// What a Fighter on guard is worth while an enemy Bomber could strike near its city, in the same
@@ -171,7 +195,9 @@ fn besieges(view: &PlayerView, pos: legatum_core::Hex) -> bool {
 /// Whether `pos` lies within a Fighter's guard radius of a target where a strike of ours was
 /// intercepted (`bomber_avoid_cover`).
 pub(crate) fn covered(avoid: &[legatum_core::Hex], pos: legatum_core::Hex) -> bool {
-    avoid.iter().any(|x| x.distance(pos) <= data::FIGHTER_RANGE)
+    avoid
+        .iter()
+        .any(|x| x.distance(pos) <= data::fighter_guard_radius(UnitKind::Fighter))
 }
 
 /// A strike that kills one population of a fallen, empty enemy city (rules 141), and one that
@@ -212,7 +238,31 @@ fn captor_near(view: &PlayerView, pos: legatum_core::Hex) -> bool {
     })
 }
 
-/// Bomber and Fighter orders for this turn: one strike per Bomber at its best target in range,
+/// The best strike found for one aircraft.
+struct Pick {
+    value: i32,
+    target: legatum_core::Hex,
+    damage: i32,
+    /// It kills population past the garrison (rules 147).
+    spills: bool,
+    /// The target's Air Defence stops it.
+    stopped: bool,
+}
+
+/// Whether `plane` is a Bomber fit to strike a city at `pos` once an earlier strike has drawn its
+/// Air Defence. A Stealth Bomber passes the defence anyway, so it needs nobody to draw it.
+fn follows(
+    view: &PlayerView,
+    plane: &legatum_core::view::AircraftView,
+    pos: legatum_core::Hex,
+) -> bool {
+    matches!(plane.kind, UnitKind::Bomber | UnitKind::JetBomber)
+        && plane.hp >= REST_BELOW_HP
+        && view.cities.iter().any(|c| {
+            c.id == plane.city && c.pos.distance(pos) <= data::unit_stats(plane.kind).range
+        })
+}
+
 /// The air promotion an aircraft takes from `choices`: a Fighter climbs the duel line (Dogfighter,
 /// Ground Crew so it is back on guard sooner, Ace); a Bomber climbs the strike line (Dive Bomber,
 /// Precision Bombing, Pathfinder).
@@ -350,7 +400,8 @@ pub(crate) fn air_orders_with_offense(
     if marginal_strikes {
         for order in ground_orders {
             if let Order::RangedAttack { unit, target } = order
-                && let Some(f) = forecast_attack_mode(view, *unit, *target, AttackMode::Ranged)
+                && let Some(f) =
+                    forecast_attack_mode_quiet(view, *unit, *target, AttackMode::Ranged)
             {
                 *committed.entry(*target).or_default() += f.expected_damage_to_defender;
             }
@@ -358,6 +409,9 @@ pub(crate) fn air_orders_with_offense(
     }
     // Rules 147: strikes planned to carry past a fallen city's garrison, one population each.
     let mut spilled: BTreeMap<legatum_core::Hex, i32> = BTreeMap::new();
+    // Cities whose Air Defence an earlier strike of ours already meets this turn: it meets one,
+    // and strikes resolve in aircraft id order, the order planned here.
+    let mut drawn: Vec<legatum_core::Hex> = Vec::new();
     let mut gold_left = view.economy.gold - planned_gold_spent(view, ground_orders);
     let net_gold = crate::funding::projected_net_gold(view, ground_orders, 0);
     // Supply left after the ground and city orders; each upgrade below takes its share.
@@ -405,19 +459,24 @@ pub(crate) fn air_orders_with_offense(
         .collect();
     // Upgrades resolve in aircraft id order, so they take spare supply in that order.
     planes.sort_by_key(|a| a.id);
-    for plane in planes {
+    for (i, plane) in planes.iter().copied().enumerate() {
         let base_city = view.cities.iter().find(|c| c.id == plane.city);
         let threatened_by_air = rival_air_evidence
             || base_city.is_some_and(|c| bombers_likely(view, c, UnitKind::Fighter));
         let to_guard = policy.upgrade && front.is_some() && plane.kind == UnitKind::Biplane;
-        let prefer_bomber = forward_rebase
-            && !to_guard
-            && plane.kind == UnitKind::Biplane
-            && if threatened_by_air {
-                no_gold && own_bombers < own_fighters
-            } else {
-                own_bombers <= own_fighters
-            };
+        let split_bomber = policy.bomber_split && plane.kind == UnitKind::Biplane && {
+            let min_fighters = if rival_air_evidence { 2 } else { 1 };
+            own_fighters >= min_fighters && own_bombers < 4 && own_bombers <= own_fighters
+        };
+        let prefer_bomber = split_bomber
+            || (forward_rebase
+                && !to_guard
+                && plane.kind == UnitKind::Biplane
+                && if threatened_by_air {
+                    no_gold && own_bombers < own_fighters
+                } else {
+                    own_bombers <= own_fighters
+                });
         if let Some((order, cost, to_kind)) = hold_or_upgrade(
             view,
             plane,
@@ -455,7 +514,17 @@ pub(crate) fn air_orders_with_offense(
         let Some(city) = view.cities.iter().find(|c| c.id == plane.city) else {
             continue;
         };
-        let mut best: Option<(i32, legatum_core::Hex, i32, bool)> = None;
+        // What a strike worth `value` is worth when the Air Defence at `pos` stops it. It does
+        // nothing itself but opens the city to the Bombers after it, so it is worth its share of
+        // the strikes that then land: nothing for a lone Bomber.
+        let drawing = |pos: legatum_core::Hex, value: i32| {
+            let after = planes[i + 1..]
+                .iter()
+                .filter(|p| follows(view, p, pos))
+                .count() as i32;
+            value * after / (after + 1)
+        };
+        let mut best: Option<Pick> = None;
         let mut consider = |pos: legatum_core::Hex, worth: i32, hp: i32| {
             if !data::has_unlimited_air_range(plane.kind) && pos.distance(city.pos) > stats.range {
                 return;
@@ -463,7 +532,13 @@ pub(crate) fn air_orders_with_offense(
             if covered(&policy.avoid, pos) {
                 return;
             }
-            if let Some(f) = forecast_attack_mode(view, plane.id, pos, AttackMode::Ranged) {
+            if let Some(f) = forecast_attack_mode_quiet(view, plane.id, pos, AttackMode::Ranged) {
+                let duel = f.air_defence.as_ref().filter(|_| !drawn.contains(&pos));
+                // Never give an aircraft away to draw the defence.
+                if duel.is_some_and(|d| d.loss_chance >= 100) {
+                    return;
+                }
+                let stopped = duel.is_some();
                 // A fallen enemy city with nobody in it (rules 141): the strike kills population
                 // before the turn's movement, so it never hits a city our own melee can walk
                 // into this turn; otherwise it is worth a little per population, more for the
@@ -478,14 +553,25 @@ pub(crate) fn air_orders_with_offense(
                     } else {
                         BOMBARD_VALUE
                     };
-                    if best.is_none_or(|(v, p, _, _)| (value, p) > (v, pos)) {
-                        best = Some((value, pos, b.population_lost, false));
+                    let value = if stopped { drawing(pos, value) } else { value };
+                    if best
+                        .as_ref()
+                        .is_none_or(|b| (value, b.target) > (b.value, pos))
+                        && value > 0
+                    {
+                        best = Some(Pick {
+                            value,
+                            target: pos,
+                            damage: b.population_lost,
+                            spills: false,
+                            stopped,
+                        });
                     }
                     return;
                 }
                 // A badly damaged aircraft rests in its hangar to heal (an aircraft with no order
                 // heals there): it considers only strikes that surely destroy their target.
-                if plane.hp < REST_BELOW_HP && f.win_chance < 100 {
+                if plane.hp < REST_BELOW_HP && (f.win_chance < 100 || stopped) {
                     return;
                 }
                 let remaining = if marginal_strikes {
@@ -533,8 +619,21 @@ pub(crate) fn air_orders_with_offense(
                         };
                     }
                 }
-                if best.is_none_or(|(v, p, _, _)| (value, p) > (v, pos)) && value > 0 {
-                    best = Some((value, pos, damage, spills));
+                if stopped {
+                    value = drawing(pos, value);
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|b| (value, b.target) > (b.value, pos))
+                    && value > 0
+                {
+                    best = Some(Pick {
+                        value,
+                        target: pos,
+                        damage,
+                        spills,
+                        stopped,
+                    });
                 }
             }
         };
@@ -561,7 +660,14 @@ pub(crate) fn air_orders_with_offense(
         {
             consider(c.pos, 120, c.hp);
         }
-        if let Some((value, target, damage, spills)) = best {
+        if let Some(Pick {
+            value,
+            target,
+            damage,
+            spills,
+            stopped,
+        }) = best
+        {
             let guard = if defense > 0 {
                 coverage::guard_value(
                     view,
@@ -590,6 +696,11 @@ pub(crate) fn air_orders_with_offense(
                     plane: plane.id,
                     target,
                 });
+                // A stopped strike does no damage; the next one there lands.
+                if stopped {
+                    drawn.push(target);
+                    continue;
+                }
                 *committed.entry(target).or_default() += damage;
                 if spills {
                     *spilled.entry(target).or_default() += 1;
@@ -868,16 +979,21 @@ pub(crate) fn production_value_with_offense(
     }
     let unlimited = data::has_unlimited_air_range(unit);
     let reach = data::unit_stats(unit).range + 1;
+    let enemies: Vec<legatum_core::PlayerId> = view
+        .players
+        .iter()
+        .map(|p| p.id)
+        .filter(|&p| !p.is_barbarian() && view.at_war(me, p))
+        .collect();
     let war_from = |pos: legatum_core::Hex| {
-        view.units.iter().any(|u| {
-            u.military
-                && view.at_war(me, u.owner)
-                && !u.owner.is_barbarian()
-                && (unlimited || u.pos.distance(pos) <= reach)
-        }) || view
-            .cities
+        let near = |at: legatum_core::Hex| unlimited || at.distance(pos) <= reach;
+        view.units
             .iter()
-            .any(|c| view.at_war(me, c.owner) && (unlimited || c.pos.distance(pos) <= reach))
+            .any(|u| u.military && enemies.contains(&u.owner) && near(u.pos))
+            || view
+                .cities
+                .iter()
+                .any(|c| (enemies.contains(&c.owner) || c.owner.is_barbarian()) && near(c.pos))
     };
     let war_in_reach = war_from(city.pos);
     let any_own_war_in_reach = bomber_offense
@@ -1142,9 +1258,22 @@ mod tests {
                 .is_none()
         );
         assert_eq!(air_orders(&v, true), vec![strike(30)]);
-        // Two strikes that kill it exactly carry nothing over: both fly.
+        // Two strikes that kill it exactly carry nothing over: both fly. A wounded Tank is
+        // weaker, so the exact health is found from the strike on the Tank at that health.
+        let hit_at = |hp: i32| {
+            let f = forecast_attack_mode(&build(hp), UnitId(30), off(10, 8), AttackMode::Ranged)
+                .unwrap();
+            legatum_core::combat::damage(
+                f.attacker_strength.total,
+                f.defender_strength.total,
+                legatum_core::combat::ROLL_MIN,
+            )
+        };
+        let exact = (2..100)
+            .find(|hp| 2 * hit_at(*hp) == *hp)
+            .expect("a Tank health two strikes kill exactly");
         assert_eq!(
-            air_orders(&build(2 * hit), true),
+            air_orders(&build(exact), true),
             vec![strike(30), strike(31)]
         );
     }
@@ -1219,6 +1348,105 @@ mod tests {
                 target: off(9, 9)
             }]
         );
+    }
+
+    /// Our city with `planes`, a rival city with an Air Defence in reach, and a rival Spearman in
+    /// the open when `soft`.
+    fn defended_city(planes: &[UnitKind], soft: bool) -> PlayerView {
+        let mut b = ViewBuilder::new(24, 16)
+            .faction(Faction::India)
+            .city(1, ME, off(5, 8), 6)
+            .city(2, RIVAL, off(10, 8), 6)
+            .unit(1, ME, UnitKind::Scout, off(8, 8));
+        if soft {
+            b = b.unit(2, RIVAL, UnitKind::Spearman, off(7, 6));
+        }
+        for (i, kind) in planes.iter().enumerate() {
+            b = b.aircraft(30 + i as u32, *kind, 1);
+        }
+        let mut v = b.build();
+        v.cities
+            .iter_mut()
+            .find(|c| c.owner == RIVAL)
+            .unwrap()
+            .has_air_defence = true;
+        v
+    }
+
+    fn strikes(orders: &[Order]) -> Vec<(u32, legatum_core::Hex)> {
+        orders
+            .iter()
+            .filter_map(|o| match o {
+                Order::AirStrike { plane, target } => Some((plane.0, *target)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_bomber_leaves_a_city_whose_air_defence_stops_it() {
+        use UnitKind::{Bomber, StealthBomber};
+        // Without the Air Defence the city is the better target.
+        let mut open = defended_city(&[Bomber], true);
+        for c in &mut open.cities {
+            c.has_air_defence = false;
+        }
+        assert_eq!(strikes(&air_orders(&open, true)), [(30, off(10, 8))]);
+        let v = defended_city(&[Bomber], true);
+        assert_eq!(strikes(&air_orders(&v, true)), [(30, off(7, 6))]);
+        assert!(strikes(&air_orders(&defended_city(&[Bomber], false), true)).is_empty());
+        // A Stealth Bomber passes the defence.
+        let v = defended_city(&[StealthBomber], false);
+        assert_eq!(strikes(&air_orders(&v, true)), [(30, off(10, 8))]);
+    }
+
+    #[test]
+    fn a_jet_bomber_that_survives_it_draws_the_air_defence_for_those_after_it() {
+        use UnitKind::{Bomber, JetBomber, StealthBomber};
+        let city = off(10, 8);
+        // The defence destroys a new Bomber, so none is sent to draw it.
+        let v = defended_city(&[Bomber, Bomber], false);
+        assert!(strikes(&air_orders(&v, true)).is_empty());
+        let veterans = |planes: &[UnitKind]| {
+            let mut v = defended_city(planes, false);
+            for a in &mut v.aircraft {
+                a.level = 2;
+            }
+            v
+        };
+        let v = veterans(&[JetBomber, JetBomber]);
+        let orders = air_orders(&v, true);
+        assert_eq!(strikes(&orders), [(30, city), (31, city)]);
+        // The drawn strike is not remembered as a Fighter's work; the one that landed is watched.
+        let mut memory = AirMemory::default();
+        memory.record(&v, &orders);
+        let (_, kept) = memory.strikes.unwrap();
+        assert_eq!(kept.iter().map(|s| s.0.0).collect::<Vec<_>>(), [31]);
+        // The same on the turn War is declared, when the view is still at Peace.
+        let mut peace = v.clone();
+        peace.diplomacy.legacy = false;
+        peace.diplomacy.relations = vec![Relation {
+            a: peace.team,
+            b: peace.team_of(RIVAL),
+            state: RelationState::Peace,
+            effective_turn: 1,
+            guarantee_until: 0,
+            version: 0,
+            security: None,
+            war_id: None,
+            declarers: vec![],
+        }];
+        assert!(!peace.at_war(ME, RIVAL));
+        let mut memory = AirMemory::default();
+        memory.record(&peace, &orders);
+        let (_, kept) = memory.strikes.unwrap();
+        assert_eq!(kept.iter().map(|s| s.0.0).collect::<Vec<_>>(), [31]);
+        // A Stealth Bomber gains nothing from it, and a badly hurt Bomber will not follow.
+        let v = veterans(&[JetBomber, StealthBomber]);
+        assert_eq!(strikes(&air_orders(&v, true)), [(31, city)]);
+        let mut v = veterans(&[JetBomber, JetBomber]);
+        v.aircraft[1].hp = REST_BELOW_HP - 1;
+        assert!(strikes(&air_orders(&v, true)).is_empty());
     }
 
     #[test]
@@ -1410,7 +1638,8 @@ mod tests {
             idle: vec!["Research Lab".into(), "Tank".into()],
             held: vec![],
             spare: 1,
-        }];
+        }]
+        .into();
         assert!(crate::supply_value::unmet(&view, Resource::Oil) > 0);
         let city = view
             .cities
@@ -1743,7 +1972,7 @@ mod tests {
         for plane in &mut view.aircraft {
             upgradable(plane, UnitKind::StealthFighter, 100);
         }
-        view.supply = vec![spare_of(Resource::Silicon, 1)];
+        view.supply = vec![spare_of(Resource::Silicon, 1)].into();
         let upgrades = |view: &PlayerView| -> Vec<UnitId> {
             air_orders(view, true)
                 .into_iter()
@@ -2222,6 +2451,66 @@ mod tests {
             ),
             0,
             "Athens peace Biplane pre-build caps at 3"
+        );
+    }
+
+    #[test]
+    fn bomber_split_upgrades_second_biplane_to_bomber_even_with_guard_upgrade_active() {
+        let mut view = ViewBuilder::new(24, 16)
+            .known_techs(&[
+                legatum_core::TechId::Combustion,
+                legatum_core::TechId::Flight,
+                legatum_core::TechId::AirPower,
+            ])
+            .city(1, ME, off(5, 8), 6)
+            .city(2, RIVAL, off(12, 8), 5)
+            .era_of(RIVAL.0, data::era_index(legatum_core::TechId::AirPower))
+            .aircraft(10, UnitKind::Biplane, 1)
+            .aircraft(11, UnitKind::Biplane, 1)
+            .build();
+        view.economy.gold = 2_000;
+        view.economy.gold_per_turn.total = 50;
+        for plane in &mut view.aircraft {
+            plane.upgrade_options = vec![
+                legatum_core::view::AircraftUpgradeOption {
+                    via: UnitKind::Fighter,
+                    to: UnitKind::Fighter,
+                    cost: 200,
+                },
+                legatum_core::view::AircraftUpgradeOption {
+                    via: UnitKind::Bomber,
+                    to: UnitKind::Bomber,
+                    cost: 220,
+                },
+            ];
+        }
+        let policy = FrontPolicy {
+            by_era: 2,
+            upgrade: true,
+            bomber_split: true,
+            ..Default::default()
+        };
+        let orders =
+            air_orders_with_offense(&view, true, false, &[], 100, true, true, true, policy);
+        assert!(
+            orders.iter().any(|o| matches!(
+                o,
+                Order::UpgradeAircraft {
+                    plane: UnitId(10),
+                    to: None
+                }
+            )),
+            "first Biplane becomes a Fighter for minimum guard: {orders:?}"
+        );
+        assert!(
+            orders.iter().any(|o| matches!(
+                o,
+                Order::UpgradeAircraft {
+                    plane: UnitId(11),
+                    to: Some(UnitKind::Bomber)
+                }
+            )),
+            "second Biplane splits into a Bomber when bomber_split is active: {orders:?}"
         );
     }
 }

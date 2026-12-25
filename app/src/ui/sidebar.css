@@ -127,8 +127,11 @@
   gap: 4px;
 }
 .right-sidebar .vhc-hold:last-child { border-bottom: 0; }
-.right-sidebar .vhc-hold-text b { font: 600 20px/1.1 var(--display); white-space: normal; }
+.right-sidebar .vhc-hold-text b { font: 600 20px/1.1 var(--display); white-space: normal; text-wrap: balance; }
 .right-sidebar .vhc-hold-text small { font-size: 12px; }
+/* The last two turns: a rival's countdown turns red, yours keeps clear of its gilt ring. */
+.right-sidebar .vhc-hold.rival.last .vhc-hold-text b { color: var(--bad); }
+.right-sidebar .vhc-hold.mine.last { padding-inline: 4px; }
 .right-sidebar .vhc-hold-meter { grid-column: 2; width: 100%; margin-top: 3px; height: 5px; }
 .right-sidebar .vhc-hold-meter i { flex: 1; height: 5px; }
 
@@ -309,21 +312,40 @@ h3.sidebar-section-link { margin: 0 0 4px; }
   border: 1px solid var(--rule);
   box-shadow: 0 2px 8px #211b171f;
 }
+/* Disabled, both keep a solid fill under the hatch: they lie over the map, where a see-through one can't be read. */
+.right-sidebar .turn-action-dock :is(.cta, .ready-anyway):disabled {
+  color: var(--muted);
+  background: repeating-linear-gradient(-45deg, transparent 0 5px, color-mix(in srgb, var(--rule) 22%, transparent) 5px 6px), var(--panel-3);
+  border-color: var(--rule-2);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+/* An observer has no turn button, so the report's reopen control stands alone over the map and takes the same backing. */
+.right-sidebar .turn-action-dock > .last-turn {
+  background: var(--tip-bg);
+  border: 1px solid var(--rule);
+  box-shadow: 0 2px 8px #211b171f;
+}
+/* A quiet button loses its fill on hover: this one keeps it. Beside Game report it stretches to the same width. */
+.right-sidebar .turn-action-dock > .last-turn:hover:not(:disabled) { background: var(--tip-bg); }
+.right-sidebar .turn-action-dock > .last-turn:only-child { align-self: flex-end; }
 .right-sidebar .ping-row {
   pointer-events: auto;
 }
 
-/* Siege alerts inside bottom-right turn details */
+/* Siege alerts inside bottom-right turn details. The full card is for windows with room for it; under 1200px tall,
+   siege.css's two-line card applies instead, so the race column above keeps its height (#2320), a countdown,
+   an open Age card and the "Scored" line included (#2462). */
 .right-sidebar .siege-alerts { padding: 5px 0; }
 .right-sidebar .siege-card { border: 0; border-left: 2px solid var(--siege); background: none; padding: 6px 8px; gap: 5px; }
-.right-sidebar .siege-head { flex-wrap: wrap; }
-.right-sidebar .siege-title { flex: 1; font-size: 15px; }
-.right-sidebar .siege-empire, .right-sidebar .siege-compact-facts, .right-sidebar .siege-go-short { display: none; }
-.right-sidebar .siege-hp { display: flex; }
-.right-sidebar .siege-forecast { display: flex; font-size: 12px; }
-.right-sidebar .siege-who, .right-sidebar .siege-go-full { display: inline; }
-.right-sidebar .siege-card .siege-foot { position: static; flex-wrap: wrap; }
-.right-sidebar .siege-go { min-height: 28px; font-size: 11px; }
+@media (min-height: 1200px) {
+  .right-sidebar .siege-head { flex-wrap: wrap; }
+  .right-sidebar .siege-title { flex: 1; font-size: 15px; }
+  .right-sidebar .siege-empire { display: none; }
+  .right-sidebar .siege-forecast { font-size: 12px; }
+  .right-sidebar .siege-card .siege-foot { flex-wrap: wrap; }
+  .right-sidebar .siege-go { font-size: 11px; }
+}
 
 /* Short viewport compaction */
 @media (max-height: 700px) {
@@ -331,8 +353,26 @@ h3.sidebar-section-link { margin: 0 0 4px; }
   .right-sidebar .turn-details { max-height: 26vh; }
   /* A siege alert card is taller than the routine turn-details list: leave room so "Go to city" is never clipped (#2184). */
   .right-sidebar .turn-details:has(.siege-alerts) { max-height: 44vh; }
+  /* ...and a little less while a team holds the VP target, so its countdown above is never cut. */
+  .right-sidebar:has(.race-headline) .turn-details:has(.siege-alerts) { max-height: 41vh; }
   .right-sidebar .vhc-hold-text b { font-size: 19px; }
   .right-sidebar .turn-action-dock .cta { min-height: 48px; }
+}
+/* Two full countdowns and an Age card fit together only from about 780px tall. */
+@media (max-height: 780px) {
+  /* Two teams holding: one line each, so the second's turns are never cut. The rest is a tap away in the Score ledger. */
+  .right-sidebar .vhc-hold:not(:only-child) { grid-template-columns: 14px 1fr auto; column-gap: 5px; }
+  .right-sidebar .vhc-hold:not(:only-child) .vhc-hold-text b { font-size: 14px; }
+  .right-sidebar .vhc-hold:not(:only-child) :is(.vhc-hold-text small, .vhc-hold-meter, .vhc-reset-why) { display: none; }
+  .right-sidebar .vhc-hold:not(:only-child) .vhc-reset { grid-column: 3; margin-top: 0; }
+}
+
+/* ...and with a city alert below them, up to 960px whatever Age cards are open: a second open card, or a met one, needs the room (#2462). */
+@media (max-height: 960px) {
+  .right-sidebar:has(.siege-alerts) .vhc-hold:not(:only-child) { grid-template-columns: 14px 1fr auto; column-gap: 5px; }
+  .right-sidebar:has(.siege-alerts) .vhc-hold:not(:only-child) .vhc-hold-text b { font-size: 14px; }
+  .right-sidebar:has(.siege-alerts) .vhc-hold:not(:only-child) :is(.vhc-hold-text small, .vhc-hold-meter, .vhc-reset-why) { display: none; }
+  .right-sidebar:has(.siege-alerts) .vhc-hold:not(:only-child) .vhc-reset { grid-column: 3; margin-top: 0; }
 }
 
 /* Narrow desktop (700-960px): compact Turn Action width so plenty of map stays open beside minimap */

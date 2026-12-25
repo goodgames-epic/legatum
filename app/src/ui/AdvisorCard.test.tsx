@@ -7,9 +7,11 @@ import { itemKey, TECH_NAME } from '../data';
 import { useGame } from '../store';
 import type { Event, PlayerView, UnitView, VeteranPerk } from '../types';
 import { buildCombatPlan } from '../map/combatFx';
-import { Advisor, AdvisorRing, expandForAdvisor, cardEdgePosition, garrisonCardCity, shellMoveStep, stepInstruction, targetElement, tileCardBlocker, tileCardTops, tileJump } from './Advisor';
+import { Advisor, AdvisorRing, expandForAdvisor, cardCovers, cardEdgePosition, garrisonCardCity, onMapSurface, shellMoveStep, stepInstruction, targetElement, tileCardBlocker, tileCardTops, tileJump } from './Advisor';
 import { readAdvisorPreferences, useAdvisor } from './advisorModel';
+import { setTouchInfo } from '../map/mapTouch';
 import { setOverlay } from '../map/overlays';
+import { setMapProjector } from '../map/screenPos';
 import { CitiesButton } from './CitiesOverview';
 import { CityPanel } from './CityPanel';
 import { UnitPanel } from './UnitPanel';
@@ -55,6 +57,21 @@ it('uses the clear edge when a tile left of centre leaves no vertical slot at 10
   expect(cardEdgePosition([leftTile], cardWidth, cardHeight, 1000, home)).toBe(744);
   const rightTile = tileCardBlocker(600, 300, 40);
   expect(cardEdgePosition([rightTile], cardWidth, cardHeight, 1000, home)).toBe(256);
+});
+
+it('counts as covering only what it overlaps, so a mark may come right up to the card', () => {
+  const card = new DOMRect(340, 344, 320, 204);
+  expect(cardCovers([new DOMRect(16, 72, 320, 512), new DOMRect(400, 144, 200, 200)], card)).toBe(false);
+  expect(cardCovers([new DOMRect(400, 145, 200, 200)], card)).toBe(true);
+});
+
+it('stands beside an open panel when both map edges are taken', () => {
+  const city = new DOMRect(16, 72, 352, 812), ages = new DOMRect(1128, 252, 296, 341), ribbon = new DOMRect(908, 72, 516, 68);
+  const panels = [city, ages, ribbon];
+  expect(cardEdgePosition(panels, 340, 204, 1440, 76)).toBeNull();
+  expect(cardEdgePosition(panels, 340, 204, 1440, 76, panels)).toBe(368 + 12 + 170);
+  // A tile there leaves no free place.
+  expect(cardEdgePosition([...panels, new DOMRect(400, 76, 700, 200)], 340, 204, 1440, 76, panels)).toBeNull();
 });
 
 it('protects a held city while the garrison card points at Diplomacy', () => {
@@ -145,6 +162,17 @@ it('keeps the usual gap around the Build ring', () => {
   const ring = screen.getByTestId('advisor-ring');
   expect(parseFloat(ring.style.top) + parseFloat(ring.style.height)).toBe(472);
   expect(ring.classList.contains('advisor-ring--inset')).toBe(false);
+});
+
+it('draws the ring on an Improve button\'s edge, so it stays off the heading above (issue 2522)', () => {
+  render(<div className="unit-panel"><div className="improve-row"><button className="act">Upgrade to Stealth Fighter</button></div></div>);
+  const button = screen.getByText('Upgrade to Stealth Fighter');
+  vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 300, 240, 34));
+  vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+  render(<AdvisorRing target={{ kind: 'control', name: 'upgrade' }} still />);
+  const ring = screen.getByTestId('advisor-ring');
+  expect([ring.style.top, ring.style.height]).toEqual(['298px', '38px']);
+  expect(ring.classList.contains('advisor-ring--inset')).toBe(true);
 });
 
 it('draws the ring on an Age card\'s Pay button, not around it, so it stays off the line above (issue 2147)', () => {
@@ -555,7 +583,7 @@ it("on the phone shell's unit tray the ring finds the orb, and what has no orb i
   for (const name of ['explore', 'upgrade', 'siege', 'heal']) expect(targetElement(control(name))?.dataset.advisorAction).toBe(name);
   expect(says('explore', 'Tap Auto-explore.')).toBe('Tap Explore.');
   expect(says('upgrade', 'Tap Upgrade to Swordsman.')).toBe('Tap Upgrade.');
-  expect(says('siege', 'Tap Siege under Improve.')).toBe('Tap Siege.');
+  expect(says('siege', 'Tap Siege.')).toBe('Tap Siege.');
   expect(says('heal', 'Tap Heal.')).toBe('Tap Heal.');
   for (const name of ['autoFire', 'pillage']) expect(targetElement(control(name))?.dataset.advisorAction).toBe('more');
   expect(says('autoFire', 'Tap Auto-fire from city.')).toBe('Tap More, then Auto-fire from city.');
@@ -646,13 +674,13 @@ it("in the phone shell a diplomacy tip's second step rings the empire page's own
   empire.dataset.team = '2';
   expect(targetElement(control('makeDeal', '1'))).toBe(back);
   expect(targetElement(control('rivalRow', '1'))).toBe(back);
-  expect(says('rivalRow', 'Open the Victory race and tap Rome.', '1')).toBe('Tap back, then tap Rome.');
+  expect(says('rivalRow', 'Peace with Rome: tap the Victory race.', '1')).toBe('Tap back, then tap Rome.');
   // A narrow window with a mouse gets the shell too: the step keeps the mouse's verb.
-  expect(says('rivalRow', 'Open the Victory race and click Rome.', '1')).toBe('Click back, then click Rome.');
+  expect(says('rivalRow', 'Peace with Rome: click the Victory race.', '1')).toBe('Click back, then click Rome.');
   // Back on the race: the row again, then "Tap Rome."
   empire.remove();
   expect(targetElement(control('makeDeal', '1'))).toBe(row);
-  expect(says('rivalRow', 'Open the Victory race and tap Rome.', '1')).toBe('Tap Rome.');
+  expect(says('rivalRow', 'Peace with Rome: tap the Victory race.', '1')).toBe('Tap Rome to make Peace.');
   race.remove();
   pill.remove();
 });
@@ -892,4 +920,35 @@ it('the shell city page rings Egypt\'s Grow instead while the city builds someth
   shellCity(v);
   act(() => { expandForAdvisor(); });
   expect(targetElement({ kind: 'control', name: 'egyptGrow' })?.dataset.advisorTarget).toBe('egyptGrow');
+});
+
+it('rings a tile only where the map itself is on top, not a card standing in the Rust map\'s wrapper', () => {
+  document.body.innerHTML = '<canvas id="ts" data-game-map></canvas><div id="rust" data-game-map><canvas id="rc" class="map-canvas"></canvas><div class="map-touch-card"><button id="b">Move</button></div></div>';
+  const at = (id: string) => document.getElementById(id);
+  expect(onMapSurface(at('ts'))).toBe(true);
+  expect(onMapSurface(at('rust'))).toBe(true);
+  expect(onMapSurface(at('rc'))).toBe(true);
+  expect(onMapSurface(at('b'))).toBe(false);
+  expect(onMapSurface(null)).toBe(false);
+  document.body.innerHTML = '';
+});
+
+it.each([
+  ['keeps the card off the tile an open site card describes', 40, false],
+  ['keeps the card off the selected tile when it cannot also clear the described one', 2000, true],
+])('%s', async (_, radius, select) => {
+  const inspected = { q: 40, r: 40 }, unit = view.units.find((u) => u.owner === view.me)!, small = { x: innerWidth / 2, y: 150, radius: 40 };
+  const same = (a: { q: number; r: number }, b: { q: number; r: number }) => a.q === b.q && a.r === b.r;
+  setMapProjector((h) => same(h, inspected) ? { ...small, radius } : select && same(h, unit.pos) ? small : null);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return this.classList.contains('advisor-card') ? new DOMRect(innerWidth / 2 - 170, parseFloat((this as HTMLElement).style.top) || 76, 340, 180) : new DOMRect(0, 0, 0, 0);
+  });
+  try {
+    act(() => { setTouchInfo({ hex: inspected, context: true, placement: 'top' }); if (select) useGame.setState({ selection: { kind: 'unit', id: unit.id } }); });
+    render(<Advisor />);
+    await vi.waitFor(() => {
+      const card = screen.getByTestId('advisor').getBoundingClientRect();
+      expect(card.top >= small.y + small.radius || card.bottom <= small.y - small.radius).toBe(true);
+    });
+  } finally { act(() => setTouchInfo(null)); setMapProjector(null); }
 });

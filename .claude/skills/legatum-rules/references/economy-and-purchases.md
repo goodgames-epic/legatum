@@ -103,10 +103,12 @@ increment 1, the Production line). Nothing is stored and nothing is paid:
   for the city orders). Aircraft upgrades are paid later, in the ranged phase, in aircraft-id order, so they are
   checked last, against the Gold and supply the unit upgrades and city orders of the same list leave, each valid one
   applied before the next (`air::validate_orders` takes that projected state from
-  `cities::validate_city_orders_projected`; the order list's order does not matter for who is refused). A Factory also needs this city's Forge working (`start_check`). Wording
-  (`shortage_text`): "No Iron to spare: your deposits supply 6 and 5 are in use, plus 1 held for the Forge in
-  Bern. Win another Iron deposit, or build a Mine on one (+1 Iron)"; none at all: "Needs 1 Iron: you have no
-  Iron yet. Bring an Iron deposit inside your borders"; unrevealed: "Needs Iron: Iron Working reveals Iron on
+  `cities::validate_city_orders_projected`; the order list's order does not matter for who is refused). A building upgrade that needs a resource also needs every supplied tier below it working in that city:
+  Factory on Forge, Research Lab on University, Stock Exchange on Bank (`resources.rs::start_check_with_supply`, `idle_tier`;
+  Fusion Power removes the upgrade's own need, and with it this refusal). Buying checks spare supply only (`buy_check_with_supply`). Wording
+  (`shortage_text`): "No Iron to spare: all 6 of your Iron are in use. 1 is held for the Forge being built in
+  Bern. Bring another Iron deposit inside your borders, or build a Mine on one for +1 Iron."; none at all: "Needs 1
+  Iron: you have none yet. Bring an Iron deposit inside your borders." (no Mine: it adds supply only on a deposit); all of it leased out: "Needs 1 Iron: all your Iron is leased out. Bring another Iron deposit …" with the Mine; unrevealed: "Needs Iron: Iron Working reveals Iron on
   the map". Under a Levy that takes the resource, none-at-all reads "Needs 1 Iron: the Levy takes all your Iron until turn N." (`resources::levy_text`; see victory-and-scoring.md, Levy). Upgrades: "upgrading to Pikeman: no Iron to spare: …".
   The top-bar supply alert is red only for an active shortage or a build/upgrade currently blocked by supply; an upgrade whose technology is still unknown does not make a 0/0 chip red.
 - **Short of supply, the newest users go idle** (`update_supply`, run once at the end of resolution, after
@@ -122,8 +124,7 @@ increment 1, the Production line). Nothing is stored and nothing is paid:
     tiers.
   - **An idle unit fights `UNSUPPLIED_STRENGTH_PERCENT` = 25% weaker:** a breakdown line "No Iron supply"
     −25% of its base strength (of its ranged strength when it shoots) in every fight: attack, defence, a
-    meeting, a city's shot at it, and every forecast (`resources::add_unsupplied`, `rules/battle.rs`,
-    `forecast.rs`, `forecast/assault.rs`). Chosen as the simplest visible penalty (lead, 2026-10-20): one
+    meeting, a city's shot at it, and every forecast (`resources::add_unsupplied`, in `combat::Fighter` for the turn and every forecast). Chosen as the simplest visible penalty (lead, 2026-10-20): one
     strength line the forecast already shows, the same rule for any future unit that needs Oil, and the unit
     stays useful (a flat percent, not "can't attack"). The AI's own tactical estimates (attack,
     defence, ranged and `power` of a visible unit) subtract it for units the view shows as `unsupplied`
@@ -141,8 +142,8 @@ increment 1, the Production line). Nothing is stored and nothing is paid:
   per deposit, "Iron near Lugano, with a Mine" 3), used: Breakdown ("Forge in Lugano" 1, "Pikeman ×3" 3), idle:
   [labels, newest first], held: ["Forge in Bern"], spare}>`; `ProductionOption.supply_need` and
   `resource_blocker`; `UnitView.upgrade_need` (own) and `unsupplied` (any visible unit, so a rival's forecast
-  is right); `CityDetail.idle_buildings: [{building, resource}]`. The top bar shows "Iron 5 / 6" (used /
-  supplied) with the breakdown tooltip; numbers come from the view only. Only revealed resources get a chip (`app/src/ui/SupplyChips.tsx::chipSupplies`); which technology reveals the next one is on the tech tree's "Reveals …" line (2026-12-06; the muted "Niter: revealed by Gunpowder" chip was removed).
+  is right); `CityDetail.idle_buildings: [{building, resource}]`. The top bar shows "Iron 1 / 6" (spare /
+  supplied, `app/src/ui/SupplyChips.tsx::supplyFraction`) with the breakdown tooltip; the web phone and the native iPhone show only the spare on a coin under the top bar (`app/src/mobile/shell/Hud.tsx::SupplyRail`; `crates/native/src/supply.rs`, whose words come from `crates/client/src/supply.rs`, a port of the web tip: change both); numbers come from the view only. Only revealed resources get a chip (`app/src/ui/SupplyChips.tsx::chipSupplies`); which technology reveals the next one is on the tech tree's "Reveals …" line (2026-12-06; the muted "Niter: revealed by Gunpowder" chip was removed).
 - **Map (2026-10-22):** every start gets a Copper deposit 2 hexes out and an Iron deposit 3-5 hexes out (each
   nearer to it than to any other start) and 2 bonus resources exactly 2 hexes out (ring 1 stays bare, see Balanced founding sites); Niter, Coal, Oil and Silicon sit
   only in the borderlands (at least 4 hexes from every start, at most 1.5x farther from the nearest rival start

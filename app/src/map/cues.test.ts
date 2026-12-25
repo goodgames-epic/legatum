@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { battleCues, cuesAt, CUE_FADE_MS, CUE_HOLD_MS } from './cues';
+import { battleCues, cueSpot, cuesAt, replayCues, spreadCues, CUE_FADE_MS, CUE_HOLD_MS } from './cues';
+import { buildCombatPlan } from './combatFx';
 import type { Event, PlayerView } from '../types';
 
 const view = {
@@ -29,8 +30,23 @@ it('holds, then fades out, and never drifts with reduced motion', () => {
   const cues = battleCues([battle({})], view);
   expect(cuesAt(cues, 1000, false)[0].alpha).toBe(1);
   expect(cuesAt(cues, CUE_HOLD_MS + CUE_FADE_MS / 2, false)[0].alpha).toBeCloseTo(0.5);
-  expect(cuesAt(cues, CUE_HOLD_MS + CUE_FADE_MS + 1, false)).toEqual([]);
+  expect(cuesAt(cues, CUE_HOLD_MS + CUE_FADE_MS + 1, false).map((c) => c.alpha)).toEqual([0, 0]);
   expect(cuesAt(cues, 2000, true)[0].rise).toBe(0);
+});
+
+it('a replayed fight shows its own results and none of the turn\'s others (#2428)', () => {
+  // Unit 7 fought from (5,3) and has since moved to (3,3); a second fight and a bombing are far away.
+  const events = [
+    battle({ attacker_at: { q: 5, r: 3 }, attacker_hp_after: 94, defender_hp_after: 0 }),
+    { type: 'UnitDestroyed', unit: 9, owner: 2, unit_kind: 'Scout', at: { q: 4, r: 3 } } as Event,
+    battle({ attacker: 8, attacker_at: { q: 20, r: 9 }, defender: { kind: 'Unit', unit: 10, owner: 2, unit_kind: 'Scout' }, at: { q: 21, r: 9 }, damage_to_attacker: 0, damage_to_defender: 40, attacker_hp_after: 100, defender_hp_after: 60 }),
+    { type: 'CityBombarded', city: 5, owner: 2, population_lost: 1, at: { q: 30, r: 5 } } as unknown as Event,
+  ];
+  const map = { ...view, me: 0, width: 40, height: 30, cities: [], aircraft: [] } as unknown as PlayerView;
+  const beats = buildCombatPlan(events, map, map, { queue: true })!.queue!.beats;
+  const texts = beats.map((b) => replayCues(b, map).map((c) => c.text));
+  expect(texts).toEqual([['Destroyed', '−6'], ['−40']]);
+  expect(battleCues(events, map)).toHaveLength(4);
 });
 
 it('a city shot marks only the unit it hit', () => {
@@ -45,4 +61,69 @@ it('a bombarding hit marks the population it killed, and the last one marks the 
   expect(battleCues([hit, bombarded], view)).toEqual([expect.objectContaining({ hex: { q: 4, r: 3 }, text: '−1 population', tone: 'good' })]);
   const razed = { type: 'CityRazed', city: 3, from: 2, by: 0, at: { q: 4, r: 3 }, bombed: true } as Event;
   expect(battleCues([hit, razed], view)).toEqual([expect.objectContaining({ text: 'Destroyed', tone: 'good' })]);
+});
+
+it('each figure belongs to the living unit that lost the health, wherever it now stands', () => {
+  // The Scout fell back a tile and the attacker took its place: two figures, not one under the wrong unit.
+  const after = { ...view, units: [{ id: 7, owner: 0, pos: { q: 4, r: 3 } }, { id: 9, owner: 2, pos: { q: 5, r: 3 } }] } as unknown as PlayerView;
+  expect(battleCues([battle({})], after).map((c) => [c.unit, c.text])).toEqual([[9, '−31'], [7, '−6']]);
+  // A city's loss and a fallen unit belong to their tile.
+  const city = { kind: 'City', city: 3, owner: 2 } as unknown as Extract<Event, { type: 'Battle' }>['defender'];
+  expect(battleCues([battle({ defender: city })], after)[0].unit).toBeNull();
+});
+
+it('a figure keeps clear of every banner, and of the unit it is about', () => {
+  const size = 18, hexPx = 43, tile = { x: 100, y: 100 }, unit = { x: 120, y: 90 }, reach = 44;
+  const spot = (u: typeof unit | undefined, own?: { x: number; y: number; w: number; h: number }, all = own ? [own] : [], far = false) => cueSpot('−35', size, hexPx, tile, u, reach, own, all, far);
+  expect(spot(unit)).toEqual({ x: 120, y: 90 - hexPx * 0.95, down: false, under: 90 + reach + size / 2 + 10 });
+  expect(spot(undefined)).toEqual({ x: 100, y: 100 - hexPx * 0.95, down: false, under: 100 + reach + size / 2 + 10 });
+  // A city's own loss: above its whole banner block.
+  const banner = { x: 40, y: 20, w: 120, h: 50 };
+  expect(spot(undefined, banner).y + size / 2).toBeLessThan(banner.y);
+  // Zoomed out, below its seal: its attackers' figures fill the row above.
+  expect(spot(undefined, banner, [banner], true).y - size / 2 - 10).toBeGreaterThanOrEqual(banner.y + banner.h);
+  // A unit in the city or just below it: its figure would sit on the banner's meters, so it goes under the unit, drift and all.
+  expect(spot(unit, undefined, [banner]).y - size / 2 - 10).toBeGreaterThanOrEqual(unit.y + reach);
+  // So does the word over a unit that fell there, clear of the victor's token on that tile.
+  expect(spot(undefined, undefined, [banner]).y - size / 2 - 10).toBeGreaterThanOrEqual(tile.y + reach);
+  // Beside the banner there is room above.
+  expect(spot({ ...unit, x: 200 }, undefined, [banner]).y).toBe(90 - hexPx * 0.95);
+});
+
+it('figures that would cover one another step apart, and the first keeps its place', () => {
+  const at = (x: number, y: number, down = false) => ({ x, y, down, under: y + 90 });
+  const [city, beside, over, clear, below] = spreadCues([
+    { text: '−35', spot: at(100, 50) }, { text: '−8', spot: at(112, 48) }, { text: 'Destroyed', spot: at(120, 45) },
+    { text: '−10', spot: at(300, 50) }, { text: '−12', spot: at(300, 55, true) },
+  ], 14, []);
+  expect(city).toEqual(at(100, 50));
+  expect([beside.y, over.y]).toEqual([36, 22]);
+  expect(clear).toEqual(at(300, 50));
+  expect(below.y).toBe(64);
+});
+
+it('a figure that would step up into a banner goes below what it is about instead', () => {
+  const own = { x: 100, y: 100, down: false, under: null }, beside = { x: 110, y: 100, down: false, under: 180 };
+  const figures = [{ text: '−35', spot: own }, { text: 'Destroyed', spot: beside }];
+  expect(spreadCues(figures, 14, [])[1]).toMatchObject({ y: 86, down: false });
+  const banner = { x: 60, y: 40, w: 90, h: 38 };
+  expect(spreadCues(figures, 14, [banner])).toEqual([own, { ...beside, y: 180, down: true }]);
+  // Another figure is already down there: a line lower still.
+  const under = { text: '−9', spot: { x: 110, y: 175, down: true, under: 175 } };
+  expect(spreadCues([under, ...figures], 14, [banner])[2]).toMatchObject({ y: 189, down: true });
+});
+
+it('a figure keeps its place when its neighbour appears or fades', () => {
+  const cues = battleCues([battle({})], view);
+  const at = (elapsed: number) => {
+    const now = cuesAt(cues, elapsed, false, (h) => (h.q === 4 ? 2000 : 0));
+    const spots = spreadCues(now.map((c, i) => ({ text: c.text, spot: { x: 100 + i * 5, y: 50, down: false, under: null } })), 14, []);
+    return { alphas: now.map((c) => c.alpha), spots };
+  };
+  const [before, both, after] = [1000, 3000, 5400].map(at);
+  expect(before.alphas).toEqual([0, 1]);
+  expect(both.alphas).toEqual([1, 1]);
+  expect(after.alphas).toEqual([1, 0]);
+  expect(before.spots).toEqual(both.spots);
+  expect(after.spots).toEqual(both.spots);
 });
